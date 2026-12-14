@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{if .Audit}}名前別に発話を点検{{else}}話者に名前を付ける{{end}} · {{.Name}}</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f6f0;--panel:#fffefa;--ink:#202e2b;--muted:#53665f;--rule:#d3dcd5;--accent:#195f4b;--accentText:#fff;--tint:#ecf3ed;--before:#ffdf9e;--before-ink:#5e400b;--after:#d4e4fa;--after-ink:#29476e}
+@media(prefers-color-scheme:dark){:root{--bg:#16201d;--panel:#1e2b25;--ink:#e5eee7;--muted:#b4c5b9;--rule:#415247;--accent:#9bddba;--accentText:#13231a;--tint:#263b30;--before:#5b451e;--before-ink:#ffe4ad;--after:#354b69;--after-ink:#deebff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:47rem;margin:clamp(1.5rem,7vh,5rem) auto;padding:0 1rem}
+h1{margin:0;font-size:clamp(1.6rem,5vw,2.25rem)}header p{margin:0;color:var(--muted);overflow-wrap:anywhere}
+.progress{display:flex;align-items:center;gap:1rem;margin:1.25rem 0;color:var(--muted);font-size:.9rem}progress{flex:1;min-width:2rem;height:.4rem;accent-color:var(--accent)}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:1rem;padding:clamp(1rem,4vw,2rem)}h2{margin:0;color:var(--accent);font:650 1.4rem ui-monospace,monospace}
+.row{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}.sample{background:var(--tint);border-radius:.65rem;padding:.85rem 1rem;margin:1rem 0 1.4rem}
+.sample .row{justify-content:space-between}.meta,small{font-size:.87rem;color:var(--muted)}audio{display:block;width:100%;margin:.6rem 0}
+video{display:block;width:100%;max-height:48vh;aspect-ratio:16/9;background:#111;border-radius:.4rem;margin:.6rem 0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+select{max-width:100%;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--rule);border-radius:.4rem;padding:.3rem}
+#audit-nav{margin:1rem 0}#audit-nav label{display:block;margin:.5rem 0}
+blockquote:not(:empty){border-left:2px solid var(--rule);margin:.8rem 0 .2rem;padding-left:.7rem}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--rule);border-radius:.4rem;background:var(--panel);padding:.4rem .8rem}
+button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.phase-button{display:inline-flex;align-items:center;gap:.45em}
+.phase-meter{display:inline-flex;align-items:center;justify-content:center;gap:2px;width:1.25em;height:.8em}
+.phase-meter::before{content:"";border-block:.3em solid transparent;border-left:.48em solid currentColor}
+.phase-meter i{display:none}
+[data-phase=before]{--phase-bg:var(--before);--phase-ink:var(--before-ink)}
+[data-phase=speech]{--phase-bg:var(--accent);--phase-ink:var(--accentText)}
+[data-phase=after]{--phase-bg:var(--after);--phase-ink:var(--after-ink)}
+[data-phase] .phase-button.audition{background:var(--phase-bg);color:var(--phase-ink);border-color:currentColor}
+[data-phase] .audition .phase-meter::before{display:none}
+[data-phase] .audition .phase-meter i{display:block;flex:1;border-bottom:2px solid currentColor}
+[data-phase=before] .audition .phase-meter i:first-child,
+[data-phase=speech] .audition .phase-meter i:nth-child(2),
+[data-phase=after] .audition .phase-meter i:last-child{border-bottom-width:.65em}
+label[for=name]{display:block;font-weight:650}#name{width:100%;padding:.6rem .8rem;border:1px solid var(--rule);border-radius:.4rem;background:var(--panel);margin:.35rem 0 .6rem}
+#choices:empty{display:none}.choices{display:flex;flex-wrap:wrap;gap:.4rem}.choices button{font-size:.88rem;padding:.2rem .65rem;border-radius:1rem}
+.remember{display:block;margin:1rem 0;font-size:.9rem}.primary{background:var(--accent);color:var(--accentText);border-color:var(--accent);font-weight:650}
+footer{display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap;margin:.8rem 0}output{color:var(--muted)}[hidden]{display:none!important}
+</style>
+</head><body><main>
+<header>{{if .Base}}<a href="{{.Base}}">← 配信の詳細</a> · {{end}}{{if .Audit}}<a href="./">話者に名前を付ける</a>{{else}}<a href="?audit=1">名前別に発話を点検</a>{{end}}<h1>{{if .Audit}}名前別に発話を点検{{else}}話者に名前を付ける{{end}}</h1><p>{{.Name}}</p></header>
+{{if .Audit}}<section id="audit-nav" class="card">
+<label>点検する人物 <select id="audit-person"><option value="">要確認のID</option></select></label>
+<label>話者ID <select id="audit-id"></select></label>
+<p class="meta">この配信で手動登録したほかの声と、IDごとの代表音声を照合します。</p>
+</section>{{end}}
+<div class="progress" {{if .Audit}}hidden{{end}}><span id="count"></span><progress id="progress" aria-label="確認済みの話者ID"></progress></div>
+{{if not .Audit}}<label>確認する範囲 <select id="review-scope"><option value="priority">字幕の8割を占める話者</option><option value="all">すべての話者</option></select></label>{{end}}
+<section class="card" id="card">
+<h2 id="speaker"></h2>
+{{if .Audit}}<div id="audit-findings"></div>{{end}}
+<div class="sample"><div class="row"><span class="meta" id="sample-info"></span><select id="playback" aria-label="再生モード"><option value="video">映像と音声</option><option value="audio">音声のみ</option></select></div>
+<video id="scene" controls playsinline preload="metadata" aria-label="元動画の該当場面"></video>
+<audio id="sample-audio" controls hidden preload="none" aria-label="この話者の音声"></audio>
+<span id="phase" class="sr-only" role="status"></span>
+<div class="row"><button type="button" id="replay" class="phase-button audition"><span class="phase-meter" aria-hidden="true"><i></i><i></i><i></i></span>この発話をもう一度</button><button type="button" id="other">別の発話へ</button></div>
+<div class="row"><button type="button" id="all-turns">このIDの全発話を見る</button><label id="solo-filter" hidden><input type="checkbox" id="solo-only"> 単独発話だけ</label><select id="turn-picker" aria-label="再生する発話区間" hidden></select></div>
+<div id="separation" hidden><button type="button" id="separate">重なった2人の声を分けて聞く</button><output id="separation-status" aria-live="polite"></output><div id="stems"></div></div>
+<blockquote id="quote"></blockquote><small id="audio-status" role="status"></small></div>
+<div class="sample" id="candidate" hidden><strong id="candidate-name"></strong>
+<div id="reference-box" hidden><label class="meta" id="reference-label" for="reference-audio"></label>
+<audio id="reference-audio" controls preload="none" aria-labelledby="reference-label"></audio><a id="reference-scene" target="_blank" rel="noopener">登録済みの発話を元動画で見る ↗</a></div>
+<button type="button" id="accept">この名前で確定</button></div>
+<form id="answer"><label for="name">この声は誰ですか？</label><input id="name" list="names" autocomplete="off" required placeholder="名前を入力"><datalist id="names"></datalist>
+<div class="choices" id="choices"></div><label class="remember"><input type="checkbox" id="remember"> 別の配信でもこの声を本人判定の見本に使う</label>
+<fieldset id="group-review" hidden><legend>同じ話者の候補</legend>
+<p>各IDの発話を聞き、同じ人と確認できたIDにチェックしてください。</p><div id="group-members"></div></fieldset>
+<p class="meta">声が重なって判別できないときは別の発話を試聴できます。別々の人物の発話が同じIDに割り当てられていると確認できたら「このIDに別人の発話がある」を選んでください。</p>
+<div class="row"><button type="submit" class="primary" id="save-name">保存して次へ</button><button type="button" id="mix">このIDに別人の発話がある</button><button type="button" id="later">判別できない・後で聞く</button></div></form>
+<button type="button" id="clear-mixed" hidden>混在を解除して未確認に戻す</button>
+</section>
+<section class="card" id="done" hidden><p id="done-text"></p><button type="button" id="retry" hidden>後回しにした声を聞く</button></section>
+<footer><button type="button" id="back" hidden>一つ戻る</button><output id="notice" aria-live="polite"></output></footer>
+<details id="mixed-list" hidden><summary>混在として登録したIDを聞き直す</summary><div class="choices" id="mixed-ids"></div></details>
+<label id="named-list" hidden>名前が付いた声を聞き直す <select id="named-voice"></select></label>
+</main>
+<script>
+const recording={{.Recording}};
+const contextMS={{.ContextMS}};
+const auditMode={{.Audit}};
+const reviewRoot={{.Base}} ? {{.Base}}+'/speakers' : '';
+const voices={{.Voices}} || [];
+const $=id=>document.getElementById(id);
+const mediaURL=reviewRoot+'/r/'+encodeURIComponent(recording)+'/media';
+const video=$('scene'), audio=$('sample-audio');
+const card=$('card'), phaseStatus=$('phase');
+const referenceAudio=$('reference-audio');
+const players=[video,audio,referenceAudio];
+for(const player of players) player.addEventListener('play',()=>{
+  if(!player.paused) for(const other of players) if(other!==player) other.pause();
+});
+const deferredKey='cieloli-label-review:'+recording;
+let deferred=new Set();
+try {deferred=new Set(JSON.parse(localStorage.getItem(deferredKey)||'[]'));} catch {}
+const historyIDs=[];
+let current=null, audition=null, sample=0, saving=false, lastName='';
+let stopAt=null, sampleRequest=0;
+let phaseFrame=0;
+
+function keepDeferred(){
+  try {localStorage.setItem(deferredKey,JSON.stringify([...deferred]));} catch {}
+}
+function time(ms){return new Date(ms).toISOString().slice(11,23);}
+function sampleURL(){
+  const turn=audition.excerpts[sample].turn_index;
+  return reviewRoot+'/r/'+encodeURIComponent(recording)+'/audio/'+encodeURIComponent(audition.id)+'/'+(turn??sample)+'?context=1'+(turn===undefined?'':'&turn=1');
+}
+function sceneStart(clip){return Math.max(0,(clip.start_ms-contextMS)/1000);}
+function seekScene(){
+  const clip=audition?.excerpts[sample];
+  if(!clip || video.hidden || !video.readyState)return;
+  video.currentTime=sceneStart(clip);
+}
+const phaseNames={before:'発話の前',speech:'発話中',after:'発話の後'};
+function showPhase(phase){
+  if((card.dataset.phase||'')===phase)return;
+  if(phase)card.dataset.phase=phase;else delete card.dataset.phase;
+  phaseStatus.textContent=phase?audition.id+'、'+phaseNames[phase]:'';
+}
+function updatePhase(){
+  cancelAnimationFrame(phaseFrame);
+  const clip=audition?.excerpts[sample];
+  const player=video.hidden?audio:video;
+  if(!clip || player.hidden || player.paused || player.ended || player.seeking || player.error || player.readyState<2){
+    showPhase('');return;
+  }
+  const start=sceneStart(clip), end=(clip.end_ms+contextMS)/1000;
+  const now=player.currentTime+(player===audio?start:0);
+  if(player===video && stopAt!==null && now>=stopAt){
+    stopAt=null;video.pause();showPhase('');return;
+  }
+  let phase='';
+  if(now>=start && now<end)phase=now<clip.start_ms/1000?'before':now<clip.end_ms/1000?'speech':'after';
+  showPhase(phase);
+  if(now<end)phaseFrame=requestAnimationFrame(updatePhase);
+}
+video.addEventListener('loadedmetadata',()=>{
+  if(video.videoWidth===0){useAudioFallback();return;}
+  seekScene();
+});
+for(const player of [video,audio]){
+  for(const event of ['playing','timeupdate','seeking','seeked','pause','ended','waiting','error','emptied']){
+    player.addEventListener(event,updatePhase);
+  }
+}
+function useAudioFallback(){
+  if($('playback').value!=='video' || !audition?.excerpts[sample])return;
+  $('playback').value='audio';showSample(false);
+  $('audio-status').textContent='この映像はブラウザで再生できないため、音声に切り替えました。';
+}
+video.addEventListener('error',useAudioFallback);
+function showSample(autoplay){
+  const request=++sampleRequest;
+  for(const player of players) player.pause();
+  const clip=audition.excerpts[sample];
+  showSeparation(clip);
+  const withVideo=$('playback').value==='video';
+  $('all-turns').textContent=audition.id+($('turn-picker').hidden?' の全発話を見る':' の代表例に戻る');
+  video.hidden=!clip || !withVideo;audio.hidden=!clip || withVideo;
+  stopAt=null;
+  $('other').hidden=audition.excerpts.length<2;
+  $('replay').hidden=$('playback').hidden=!clip;
+  showPhase('');
+  for(const button of $('group-members').querySelectorAll('.phase-button')){
+    button.classList.toggle('audition',button.dataset.voice===audition.id);
+  }
+  $('quote').textContent=clip?.text?((clip.overlap?'同時発話区間の文字起こし　':'')+clip.text):clip?'この区間に対応する文字起こしはありません。':'';
+  $('audio-status').textContent='';
+  if(!clip){
+    audio.removeAttribute('src');audio.load();
+    $('sample-info').textContent='試聴できる発話がありません';return;
+  }
+  $('sample-info').textContent=audition.id+' の'+(clip.turn_index===undefined?'代表例 ':'発話区間 ')+(sample+1)+' / '+audition.excerpts.length+'　'+time(clip.start_ms)+' – '+time(clip.end_ms)+(clip.overlap?'　同時発話 '+clip.speakers.join('・'):'');
+  if(clip.turn_index!==undefined)$('turn-picker').value=String(sample);
+  if(withVideo){
+    stopAt=(clip.end_ms+contextMS)/1000;
+    if(!video.hasAttribute('src') || video.error) video.src=mediaURL;
+    seekScene();
+  }else{
+    audio.src=sampleURL();
+  }
+  if(autoplay) (withVideo?video:audio).play().catch(err=>{
+    if(request===sampleRequest && err.name==='NotAllowedError') $('audio-status').textContent='再生ボタンを押してください。';
+  });
+}
+$('playback').onchange=()=>showSample(true);
+$('replay').onclick=()=>showSample(true);
+$('reference-scene').onclick=()=>{for(const player of players) player.pause();};
+audio.addEventListener('error',()=>{
+  if(audio.error && current && !audio.hidden) $('audio-status').textContent='試聴できません。元動画の場所を確認するか、別の発話を選んでください。';
+});
+function draw(voice,autoplay){
+  referenceAudio.pause();referenceAudio.removeAttribute('src');referenceAudio.load();
+  clearSeparation();
+  current=audition=voice;sample=0;
+  resetTurnPicker();
+  if(auditMode)renderAudit(voice);
+  const named=voices.filter(v=>v.name);
+  const marked=named.length;
+  const people=new Map();
+  for(const v of named){
+    if(!people.has(v.name))people.set(v.name,[]);
+    people.get(v.name).push(v);
+  }
+  $('named-list').hidden=auditMode||!marked;
+  const select=$('named-voice');
+  select.replaceChildren(new Option('人物と話者IDを選択',''));
+  for(const [name,ids] of people){
+    const group=document.createElement('optgroup');
+    group.label=name;
+    for(const v of ids)group.append(new Option(v.id+(v.automatic?'（自動）':'（手動）'),v.id));
+    select.append(group);
+  }
+  const mixed=voices.filter(v=>v.mixed);
+  const scope=voices.filter(inScope), unfinished=scope.filter(v=>!v.name&&!v.mixed);
+  $('progress').max=Math.max(1,scope.length);$('progress').value=scope.length-unfinished.length;
+  $('count').textContent='この範囲の未確認 '+unfinished.length+' / '+scope.length+' ID　配信全体の名前付き '+people.size+'人（'+marked+' ID）　人物が混在 '+mixed.length+' ID';
+  $('mixed-list').hidden=auditMode||!mixed.length;
+  $('mixed-ids').replaceChildren(...mixed.map(v=>{
+    const button=document.createElement('button');
+    button.type='button';button.textContent=v.id;
+    button.onclick=()=>{
+      if(saving||current===v)return;
+      historyIDs.push(current?.id);
+      draw(v,true);
+    };
+    return button;
+  }));
+  $('card').hidden=!voice;$('done').hidden=!!voice;$('back').hidden=!historyIDs.length;
+  if(!voice){
+    ++sampleRequest;stopAt=null;
+    for(const player of players) player.pause();
+    showPhase('');
+    const remaining=unfinished.length;
+    if(auditMode){
+      $('done-text').textContent=named.length||mixed.length?'この条件に該当するIDはありません。人物を選ぶと、その名前の全IDを点検できます。':'この配信には点検できる登録がありません。';
+      $('retry').hidden=true;return;
+    }
+    $('done-text').textContent=remaining?'後回しにした話者が '+remaining+' 件あります。':'この範囲の話者を確認しました。';
+    $('retry').hidden=!remaining;return;
+  }
+  $('speaker').textContent=voice.id+(voice.mixed?'（混在として登録済み）':voice.name?'（'+voice.name+'・'+(voice.automatic?'自動':'手動')+'）':'');
+  const members=$('group-members');
+  members.replaceChildren();
+  $('group-review').hidden=!voice.group?.length;
+  for(const id of voice.group||[]){
+    const member=voices.find(v=>v.id===id);
+    const row=document.createElement('div');row.className='row';
+    const check=document.createElement('input');check.type='checkbox';check.value=id;
+    check.checked=id===voice.id;
+    const label=document.createElement('label');label.append(check,' '+id);
+    const play=document.createElement('button');play.type='button';play.textContent='発話を再生';
+    play.className='phase-button';play.dataset.voice=id;
+    play.prepend($('replay').querySelector('.phase-meter').cloneNode(true));
+    play.setAttribute('aria-label',id+' の発話を再生');
+    play.onclick=()=>{playRepresentative(member);};
+    row.append(label,play);members.append(row);
+  }
+  updateSaveText();
+  $('answer').hidden=!!voice.mixed;
+  $('clear-mixed').hidden=!voice.mixed;
+  $('candidate').hidden=!voice.suggestion;
+  $('candidate-name').textContent=voice.suggestion?'候補　'+voice.suggestion:'';
+  const ref=voices.find(v=>v.id===voice.reference&&v.name===voice.suggestion);
+  $('reference-box').hidden=!ref?.excerpts.length;
+  if(ref?.excerpts.length){
+    $('reference-label').textContent='登録済みの声　'+ref.name+'（'+ref.id+'）';
+    const refBase=reviewRoot+'/r/'+encodeURIComponent(recording);
+    referenceAudio.src=ref.separated_sample?refBase+'/separation/'+ref.separated_sample.turn_index+'?channel='+ref.separated_sample.channel:refBase+'/audio/'+encodeURIComponent(ref.id)+'/0';
+    const clip=ref.excerpts[0];
+    $('reference-scene').hidden=!!ref.separated_sample;
+    $('reference-scene').href=mediaURL+'#t='+sceneStart(clip)+','+((clip.end_ms+contextMS)/1000);
+  }
+  $('name').value=voice.name||'';
+  $('remember').disabled=!voice.can_remember;$('remember').checked=!!voice.remember;
+  const names=[...new Set([voice.suggestion,lastName,...voices.map(v=>v.name)].filter(Boolean))];
+  $('names').replaceChildren();$('choices').replaceChildren();
+  for(const [i,name] of names.entries()){
+    const option=document.createElement('option');option.value=name;$('names').append(option);
+    if(i<6){
+      const button=document.createElement('button');button.type='button';
+      button.textContent=name+(voice.suggestion===name?'（候補）':'');
+      button.onclick=()=>{$('name').value=name;$('name').focus();};
+      $('choices').append(button);
+    }
+  }
+  showSample(autoplay);
+  if(autoplay && !voice.mixed) $('name').focus({preventScroll:true});
+}
+function inScope(v){return auditMode||$('review-scope').value==='all'||v.priority;}
+function next(autoplay){
+  if(auditMode){draw(auditQueue()[0],autoplay);return;}
+  const pending=voices.filter(v=>inScope(v)&&!v.name&&!v.mixed&&!deferred.has(v.id));
+  pending.sort((a,b)=>(b.caption_weight||0)-(a.caption_weight||0)||(b.group?.length||0)-(a.group?.length||0)||(b.score||0)-(a.score||0));
+  draw(pending[0],autoplay);
+}
+function advance(){
+  historyIDs.push(current.id);
+  if(auditMode){
+    const ids=Array.from($('audit-id').options,o=>o.value);
+    const following=ids.slice(ids.indexOf(current.id)+1);
+    const rows=auditQueue();
+    draw(following.map(id=>rows.find(v=>v.id===id)).find(Boolean)||rows[0],false);
+  }else next(true);
+}
+$('named-voice').onchange=()=>{
+  const voice=voices.find(v=>v.id===$('named-voice').value);
+  if(saving||!voice||current===voice)return;
+  historyIDs.push(current?.id);
+  draw(voice,true);
+};
+$('other').onclick=()=>{sample=(sample+1)%audition.excerpts.length;showSample(true);};
+$('later').onclick=()=>{
+  if(saving)return;
+  if(auditMode){advance();return;}
+  if(!current.name){deferred.add(current.id);keepDeferred();}
+  $('notice').textContent=current.id+' を後回しにしました。';advance();
+};
+$('back').onclick=()=>{
+  if(saving)return;
+  const id=historyIDs.pop();$('notice').textContent='';
+  draw(voices.find(v=>v.id===id),true);
+};
+$('retry').onclick=()=>{deferred.clear();keepDeferred();$('notice').textContent='';next(true);};
+$('accept').onclick=()=>{
+  if(saving||!current?.suggestion)return;
+  $('name').value=current.suggestion;$('answer').requestSubmit();
+};
+$('answer').onsubmit=event=>{
+  event.preventDefault();
+  const name=$('name').value.trim();
+  if(name)saveDecision(name,false,$('remember').checked);
+};
+$('mix').onclick=()=>saveDecision('',true,false);
+$('clear-mixed').onclick=()=>saveDecision('',false,false);
+function selectedIDs(){
+  if(selectedStem)return [current.id];
+  return current.group?.length ? Array.from($('group-members').querySelectorAll('input:checked'),c=>c.value) : [current.id];
+}
+function updateSaveText(){
+  const ids=selectedIDs();
+  $('save-name').disabled=saving||!ids.length;
+  $('save-name').textContent=ids.length>1?ids.length+' IDに名前を保存して次へ':ids.length?ids[0]+' に保存して次へ':'保存するIDを選択';
+  $('mix').textContent=current.id+' に別人の発話がある';
+  $('later').textContent=auditMode?'次のIDへ':current.name?'次へ':'判別できない・保留';
+}
+$('group-members').onchange=updateSaveText;
+async function saveDecision(name,mixed,remember){
+  if(saving)return;
+  const voice=current;
+  const ids=name?selectedIDs():[voice.id];
+  if(!ids.length)return;
+  const saved=[];
+  saving=true;if(!auditMode)$('review-scope').disabled=true;
+  $('save-name').disabled=$('group-review').disabled=true;
+  if(auditMode)$('audit-person').disabled=$('audit-id').disabled=true;
+  try{
+    for(const id of ids){
+      const row=voices.find(v=>v.id===id);
+      const response=await fetch(reviewRoot+'/r/'+encodeURIComponent(recording)+'/label/'+encodeURIComponent(id),{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mixed,remember,separated_sample:name&&id===voice.id?selectedStem:null,previous:row.stored_name,previousMixed:!!row.mixed})
+      });
+      if(!response.ok)throw Error(id+' '+(await response.text()).trim());
+      row.name=row.stored_name=name;row.automatic=false;row.mixed=mixed;row.remember=remember;delete row.suggestion;
+      saved.push(id);
+      deferred.delete(id);
+    }
+    if(name)lastName=name;
+    keepDeferred();
+    $('notice').textContent=ids.join('、')+(mixed?' に別人の発話があると記録しました。':name?' を「'+name+'」で保存しました。':' を未確認に戻しました。');
+    try {
+      const fresh=await fetch(reviewRoot+'/r/'+encodeURIComponent(recording)+'/voices'+(auditMode?'?audit=1':''));
+      if(!fresh.ok)throw Error();
+      voices.splice(0,voices.length,...await fresh.json());
+    } catch {
+      for(const row of voices){delete row.group;delete row.audit;}
+      $('notice').textContent+=' 候補を更新するには再読み込みしてください。';
+    }
+    advance();
+  }catch(err){
+    $('notice').textContent=(saved.length?saved.join('、')+' は保存済みです。 ':'')+'保存を中断しました。 '+err.message;
+    keepDeferred();
+    // Re-read human edits before another save, including a conflicting edit from another tab.
+    try{
+      const fresh=await fetch(reviewRoot+'/r/'+encodeURIComponent(recording)+'/voices'+(auditMode?'?audit=1':''));
+      if(!fresh.ok)throw Error();
+      voices.splice(0,voices.length,...await fresh.json());
+      const retry=voices.find(v=>v.id===ids[saved.length]);
+      if(retry)draw(retry,false);
+    }catch{
+      for(const row of voices){delete row.group;delete row.audit;}
+      draw(voices.find(v=>v.id===ids[saved.length]),false);
+      $('notice').textContent+=' ページを再読み込みしてください。';
+    }
+  }
+  finally{
+    saving=false;$('group-review').disabled=!!selectedStem;
+    if(auditMode){$('audit-person').disabled=false;$('audit-id').disabled=!$('audit-id').options.length;}
+    if(!auditMode)$('review-scope').disabled=false;
+    if(current)updateSaveText();
+  }
+}
+</script><script src="audit.js"></script><script src="separation.js"></script><script>next(false);</script></body></html>

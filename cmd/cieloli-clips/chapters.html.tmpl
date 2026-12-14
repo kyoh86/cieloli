@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Name}}｜話題の目次</title>
+<style>
+:root {color-scheme:light dark;--paper:#f8f7f3;--ink:#212c30;--muted:#536569;--line:#d5dcd8;--accent:#18634e;--panel:#fffefa;--soft:#edf4ef}
+@media(prefers-color-scheme:dark){:root{--paper:#15201e;--ink:#e3ece8;--muted:#b0c1b9;--line:#394944;--accent:#8ed9b1;--panel:#1c2925;--soft:#253930}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
+main{max-width:66rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
+h1{font-size:clamp(1.35rem,3.1vw,2.05rem);line-height:1.4;margin:.2em 0;overflow-wrap:anywhere}
+header{margin-bottom:1.2rem}header p{color:var(--muted);margin:.4rem 0}
+summary{cursor:pointer;display:grid;align-items:baseline;grid-template-columns:.7rem auto minmax(0,1fr) auto;gap:.8rem;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";align-self:baseline;display:block;width:.45rem;height:.45rem;border:solid var(--accent);border-width:0 2px 2px 0;transform:translateY(-.1em) rotate(-45deg)}
+details[open]>summary::before{transform:translateY(-.2em) rotate(45deg)}
+summary:hover{background:var(--soft)}summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.chapter{border-top:1px solid var(--line)}
+.chapter>summary{padding:.8rem .45rem;font-weight:650}
+.clock,.id,.count{font: .84rem/1.5 ui-monospace,monospace;color:var(--muted);white-space:nowrap}
+.children{background:var(--panel);border-left:3px solid var(--line);margin:0 0 .8rem .65rem}
+.topic>summary{grid-template-columns:.7rem auto auto minmax(0,1fr);padding:.55rem .8rem;gap:.65rem;font-size:.95rem}
+.topic+.topic{border-top:1px solid var(--line)}
+.id{color:var(--accent)}.body{padding:0 1rem .7rem 2.2rem;max-width:56rem}.body p{margin:.35rem 0}
+blockquote{margin:.6rem 0 0;padding:.1rem .8rem;border-left:2px solid var(--line);color:var(--muted)}
+.listen,.file-label{display:inline-flex;align-items:center;gap:.4rem;border:1px solid var(--line);border-radius:.4rem;background:var(--panel);color:var(--accent);padding:.25rem .55rem;cursor:pointer;font:inherit}
+.listen:hover,.file-label:hover{background:var(--soft)}.listen:focus-visible,.file-label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.listen .clock{color:inherit}.player:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.6rem 0}
+.player audio{width:22rem;max-width:100%;min-width:0}.file-label{position:relative;font-size:.85rem}.file-label input{position:absolute;width:1px;height:1px;opacity:0}
+.player output:not(:empty){width:100%;font-size:.9rem}
+.gaps{margin-top:1.5rem;color:var(--muted)}.gaps summary{display:flex;align-items:center}.gaps ul{padding-left:1.7rem}
+@media(max-width:680px){.chapter>summary{grid-template-columns:.65rem 1fr auto;gap:.1rem .65rem}.chapter .range{grid-column:2}.chapter .title{grid-row:2;grid-column:2/-1}.count{grid-row:1;grid-column:3}.topic>summary{grid-template-columns:.65rem auto 1fr;gap:.1rem .55rem}.topic .label{grid-column:2/-1}.body{padding-left:1.4rem}}
+</style>
+</head>
+<body>
+<main>
+<header>{{if .Base}}<a href="{{.Base}}">← 配信の詳細</a>{{end}}<h1>{{.Name}}</h1><p>話題の目次 · {{len .Chapters}}章 / {{.Count}}トピック</p></header>
+{{range .Chapters}}
+<details class="chapter" id="{{.ID}}">
+<summary><span class="clock range"><span class="id">{{.ID}}</span>　{{seconds .Start}} – {{seconds .End}}</span><span class="title">{{.Title}}</span><span class="count">{{len .Topics}}件</span></summary>
+<div class="children">
+{{range .Topics}}
+<details class="topic" id="{{.ID}}">
+<summary><span class="id">{{.ID}}</span><span class="clock">{{seconds .Start}} – {{seconds .End}}</span><span class="label">{{.Title}}</span></summary>
+<div class="body"><p>{{.Summary}}</p>{{range .Evidence}}<blockquote><button type="button" class="listen" data-start-ms="{{.Start}}" aria-label="{{clock .Start}} の台詞から再生" title="この台詞から再生"><span aria-hidden="true">▶</span><span class="clock">{{clock .Start}}</span></button>　{{.Speaker}}「{{.Text}}」</blockquote>{{end}}</div>
+</details>{{end}}
+</div></details>{{end}}
+{{if .Gaps}}<details class="gaps"><summary>文字起こしの空白（{{len .Gaps}}か所）</summary><ul>{{range .Gaps}}<li class="clock">{{clock .Start}} – {{clock .End}}</li>{{end}}</ul></details>{{end}}
+</main>
+<div id="quote-player" class="player" hidden data-path="{{.SourcePath}}">
+{{if .Base}}<video controls playsinline preload="none" aria-label="引用の元映像" style="width:min(100%,44rem)"></video>{{else}}<audio controls preload="none" aria-label="元音声"></audio>{{end}}
+<label class="file-label">元ファイルを選択<input type="file" accept="audio/*,video/*,.mkv,.m4a" aria-label="元の動画または音声を選択"></label>
+<output aria-live="polite"></output>
+</div>
+<script>
+const panel = document.getElementById('quote-player');
+const audio = panel.querySelector('video,audio');
+const status = panel.querySelector('output');
+const fileInput = panel.querySelector('input');
+const fileError = '音声を開けません。元ファイル、またはブラウザで再生できる同じ時間軸の音声を選択してください。';
+let active = null;
+let objectURL = '';
+let request = 0;
+
+function originalURL(path) {
+  if (location.protocol !== 'file:' || !path.startsWith('/') || path.startsWith('//')) return '';
+  const parts = path.split('/').map(encodeURIComponent);
+  if (/Windows/i.test(navigator.userAgent)) {
+    // A WSL export may be opened directly in Windows Edge.
+    if (parts[1] === 'mnt' && /^[a-z]$/i.test(parts[2])) {
+      return 'file:///' + parts[2].toUpperCase() + ':/' + parts.slice(3).join('/');
+    }
+    if (location.hostname === 'wsl.localhost' || location.hostname === 'wsl$') {
+      return 'file://' + location.host + '/' + location.pathname.split('/')[1] + parts.join('/');
+    }
+    return '';
+  }
+  return 'file://' + parts.join('/');
+}
+
+function checkRange() {
+  if (active && Number(active.dataset.startMs) / 1000 >= audio.duration) {
+    audio.pause();
+    status.textContent = 'このファイルは台詞の時刻より短いため、元の動画または同じ時間軸の音声を選択してください。';
+    return false;
+  }
+  return true;
+}
+
+function playQuote() {
+  const attempt = ++request;
+  const src = objectURL || ({{.Base}} ? {{.Base}}+'/media' : originalURL(panel.dataset.path));
+  if (!src) {
+    status.textContent = '元ファイルを選択すると、この台詞から再生します。';
+    return;
+  }
+  status.textContent = '';
+  if (audio.getAttribute('src') !== src || audio.error) {
+    audio.src = src;
+    audio.load();
+  }
+  if (audio.readyState >= HTMLMediaElement.HAVE_METADATA && !checkRange()) return;
+  audio.currentTime = Number(active.dataset.startMs) / 1000;
+  audio.play().catch(error => {
+    if (attempt !== request || error.name === 'AbortError') return;
+    status.textContent = error.name === 'NotAllowedError'
+      ? 'プレイヤーの再生ボタンを押してください。'
+      : fileError;
+  });
+}
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('button.listen');
+  if (!button) return;
+  active = button;
+  if (panel.parentElement !== button.parentElement) button.parentElement.append(panel);
+  panel.hidden = false;
+  playQuote();
+});
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files[0];
+  if (!file || !active) return;
+  const oldURL = objectURL;
+  objectURL = URL.createObjectURL(file);
+  playQuote();
+  if (oldURL) URL.revokeObjectURL(oldURL);
+  fileInput.value = '';
+});
+audio.addEventListener('loadedmetadata', checkRange);
+audio.addEventListener('error', () => {
+  if (audio.error) status.textContent = fileError;
+});
+document.addEventListener('toggle', event => {
+  if (active && !event.target.open && event.target.contains(active)) {
+    ++request;
+    audio.pause();
+  }
+}, true);
+</script>
+</body>
+</html>

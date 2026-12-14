@@ -1,30 +1,17 @@
 # cielolivt-sync
 
-Twitch の配信一覧をローカル JSON に蓄積し、YouTube アーカイブが公開されたら同じ配信日のままリンクだけ YouTube に差し替えて atwiki 形式で出力する小さな CLI です。
+Twitchの配信日とYouTubeアーカイブのリンクをローカルの台帳にまとめ、atwikiに貼り付けられる月別の表を出力する。
 
-## 使い方
+## 同期する
 
-```sh
-go run . \
-  -seed-atwiki current.atwiki \
-  -state cielolivt-streams.json \
-  -out season2.atwiki
-```
-
-主な挙動:
-
-- Twitch VOD から `createdAt` を JST の `yyyy/mm/dd` にして保存します。
-- YouTube 側に同じ `#番号` の動画が見つかった場合、日付は既存の Twitch 日付を維持して YouTube リンクへ差し替えます。
-- Twitch 日付がない YouTube 動画は `yyyy/mm/dd` で出力します。
-- `-seed-atwiki` を渡すと、既存のatwiki表から日付とリンクを台帳へ取り込めます。
-- 出力は既存ページに貼りやすい `#region(月)` と2列テーブルです。
-
-## よく使うオプション
+リポジトリのルートで実行する。既定の台帳は `cielolivt-streams.json`。別の台帳を使う場合は `-state` でパスを指定する。
 
 ```sh
-go run . -youtube-pages 80 -twitch-limit 50
-go run . -youtube=false
-go run . -twitch=false
+go run ./cmd/cielolivt-sync -out season2.atwiki
 ```
 
-`cielolivt-streams.json` が日付の台帳です。VOD が消える前に定期的に実行しておくと、後から YouTube アーカイブへ置き換えても配信日を失いません。
+Twitch VODの配信日は日本時間で保存する。同じ話数のYouTubeアーカイブが公開されると、配信日を保持したままリンクを更新する。日付が分からない配信は `yyyy/mm/dd` と表示する。既存のatwiki表から日付とリンクを取り込むには `-seed-atwiki current.atwiki` を指定する。
+
+## 取得範囲を変える
+
+`-youtube=false` でTwitchのみ、`-twitch=false` でYouTubeのみを同期する。`-youtube-pages` はYouTubeの取得ページ数、`-twitch-limit` はTwitchの取得件数の上限。全オプションは `go run ./cmd/cielolivt-sync -h` で確認できる。

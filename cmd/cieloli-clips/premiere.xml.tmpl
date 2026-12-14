@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="5">
+  <sequence id="sequence-1">
+    <name>{{escape .Name}}</name>
+    <duration>{{.Duration}}</duration>
+    {{template "rate" .Media.Rate}}
+    <timecode>{{template "rate" .Media.Rate}}<frame>0</frame><displayformat>NDF</displayformat></timecode>
+    <media>
+      <video>
+        <format>{{template "video-format" .Media}}</format>
+        <track>{{range .Video}}{{template "clip" .}}{{end}}
+          <enabled>TRUE</enabled><locked>FALSE</locked>
+        </track>
+      </video>
+      <audio>
+        <numOutputChannels>{{.Media.Channels}}</numOutputChannels>
+        <format>{{template "audio-format" .Media}}</format>
+        {{range $i, $clips := .Audio}}<track{{if eq $.Media.Channels 2}} premiereTrackType="Stereo" currentExplodedTrackIndex="{{$i}}" totalExplodedTrackCount="2"{{end}}>{{range $clips}}{{template "clip" .}}{{end}}
+          <enabled>TRUE</enabled><locked>FALSE</locked>
+          <outputchannelindex>{{(index $clips 0).Track.Channel}}</outputchannelindex>
+        </track>
+        {{end}}
+      </audio>
+    </media>
+    {{range .Cuts}}<marker><name>{{escape .Name}}</name><in>{{.Start}}</in><out>-1</out></marker>
+    {{end}}
+  </sequence>
+</xmeml>
+{{- define "rate"}}<rate><timebase>{{.Base}}</timebase><ntsc>{{if .NTSC}}TRUE{{else}}FALSE{{end}}</ntsc></rate>{{end}}
+{{- define "video-format"}}<samplecharacteristics>{{template "rate" .Rate}}<width>{{.Width}}</width><height>{{.Height}}</height><pixelaspectratio>square</pixelaspectratio><fielddominance>{{.Field}}</fielddominance></samplecharacteristics>{{end}}
+{{- define "audio-format"}}<samplecharacteristics><depth>16</depth><samplerate>{{.SampleHz}}</samplerate></samplecharacteristics>{{end}}
+{{- define "clip"}}
+          <clipitem id="{{.Track.Type}}-{{.Track.Index}}-{{.Index}}"{{if and (eq .Track.Type "audio") (eq .Media.Channels 2)}} premiereChannelType="stereo"{{end}}>
+            <name>{{escape .Name}}</name><enabled>TRUE</enabled>
+            <duration>{{.Media.Frames}}</duration>{{template "rate" .Media.Rate}}
+            <start>{{.Start}}</start><end>{{.End}}</end><in>{{.In}}</in><out>{{.Out}}</out>
+            {{if and (eq .Track.Type "video") (eq .Index 1)}}<file id="source">
+              <name>{{escape .Media.Name}}</name><pathurl>{{escape .Media.URL}}</pathurl>
+              {{template "rate" .Media.Rate}}<duration>{{.Media.Frames}}</duration>
+              <media>
+                <video>{{template "video-format" .Media}}</video>
+                <audio>{{template "audio-format" .Media}}<channelcount>{{.Media.Channels}}</channelcount></audio>
+              </media>
+            </file>{{else}}<file id="source"/>{{end}}
+            <sourcetrack><mediatype>{{.Track.Type}}</mediatype><trackindex>{{.Track.Index}}</trackindex></sourcetrack>
+            {{range .Tracks}}<link><linkclipref>{{.Type}}-{{.Index}}-{{$.Index}}</linkclipref><mediatype>{{.Type}}</mediatype><trackindex>{{.Index}}</trackindex><clipindex>{{$.Index}}</clipindex>{{if and (eq .Type "audio") (eq $.Media.Channels 2)}}<groupindex>1</groupindex>{{end}}</link>
+            {{end -}}
+          </clipitem>{{end}}

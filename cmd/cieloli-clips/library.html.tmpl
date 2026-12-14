@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{with .Record}}{{.Title}} · {{end}}配信ライブラリ | Cieloli</title>
+{{with .Record}}{{if .Job.Running}}<meta http-equiv="refresh" content="8">
+{{end}}{{end}}
+<link rel="stylesheet" href="/assets/library.css">
+<script src="/assets/library.js" defer>
+</script>
+</head>
+<body>
+<div class="bar">
+<div>
+<a class="brand" href="/">
+<span class="mark" aria-hidden="true">
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+</span>Cieloli</a>
+<nav>
+<a href="/">配信一覧</a>
+</nav>
+</div>
+</div>
+<main>
+{{if not .Record}}
+<div class="head">
+<div>
+<h1>配信ライブラリ</h1>
+<p class="path">{{.Source}}</p>
+</div>
+<label class="search">
+<span class="glass" aria-hidden="true">
+</span>
+<input id="search" type="search" placeholder="話数・タイトルで検索" aria-label="話数・タイトルで検索">
+</label>
+</div>
+<div class="tabs" aria-label="表示する配信">
+<button data-filter="all" aria-pressed="true">すべて<b>{{len .Items}}</b>
+</button>
+<button data-filter="ready" aria-pressed="false">章作成済み<b>{{.Ready}}</b>
+</button>
+<button data-filter="new" aria-pressed="false">未解析<b>{{.Pending}}</b>
+</button>
+</div>
+<div class="grid">{{range .Items}}
+<a class="tile" href="{{.Base}}" data-search="{{.Relative}}" data-state="{{if eq .State "章作成済み"}}ready{{else if eq .State "未解析"}}new{{else}}other{{end}}">
+<div class="cover">
+<img loading="lazy" src="{{.Base}}/preview" alt="" onerror="this.hidden=true">{{if .Duration}}<span class="duration">{{.Duration}}</span>
+{{end}}
+</div>
+<div class="tilebody">
+<div class="meta">{{if .Episode}}<span class="num">#{{.Episode}}</span>
+{{end}}{{.Series}}</div>
+<h2>{{.Title}}</h2>
+</div>
+<div class="tilefoot">
+<span class="badge {{if .Chapters.Complete}}ready{{end}}">{{.State}}</span>
+<span class="arrow" aria-hidden="true">→</span>
+</div>
+</a>
+{{end}}
+</div>
+<p id="empty" class="empty" {{if .Items}}hidden{{end}}>{{if .Items}}条件に合う配信はありません。{{else}}動画フォルダに配信を追加すると、ここに表示されます。{{end}}
+</p>
+
+{{else if .ProofReview}}
+<a class="back" href="{{.Record.Base}}">← 配信の詳細</a>
+<h1>字幕校正の差分</h1>
+<p>{{.Record.Title}} · {{.ProofReview.Next}}件の字幕を確認済み</p>
+<div class="columns"><section class="panel">
+<video id="reader-media" src="{{.Record.Base}}/media" controls playsinline preload="none" style="width:100%;aspect-ratio:16/9"></video>
+<div id="reader-line" class="muted" aria-live="polite"></div>
+<div class="actions"><a class="btn" href="{{.Record.Base}}/proofread.srt">校正反映SRT</a><a class="btn" href="{{.Record.Base}}/subtitle-proof.json">差分JSON</a></div>
+</section><section class="panel">
+{{range .Book.Chapters}}{{$ch := index $.ProofReview.Chapters .ID}}{{$diffs := index $.Differences .ID}}
+<details><summary>{{.ID}} {{.Title}} · {{if $ch.Complete}}変更 {{$diffs | len}}件{{else if $ch.Next}}途中まで保存{{else}}未校正{{end}}</summary>
+{{range $diffs}}<div class="proof-change">
+<button type="button" class="btn listen" data-ms="{{.Start}}">▶ {{clock .Start}}</button>
+<div><small>校正前</small>{{range .Before}}<div><del>{{.}}</del></div>{{end}}</div>
+<div><small>校正後</small>{{range .After}}<div><ins>{{.}}</ins></div>{{end}}</div>
+</div>{{else}}{{if $ch.Complete}}<p>修正はありません。</p>{{end}}{{end}}
+</details>{{end}}
+</section></div>
+{{else if .Reader}}
+<a class="back" href="{{.Record.Base}}">← 配信の詳細</a>
+<div class="head">
+<div>
+<h1>文字起こし</h1>
+<p class="muted">{{.Record.Title}}</p>
+</div>
+<form class="search" role="search">
+<span class="glass" aria-hidden="true">
+</span>
+<input type="search" name="q" value="{{.Reader.Query}}" aria-label="台詞・話者を検索" placeholder="台詞・話者を検索">
+<button class="btn">検索</button>
+</form>
+</div>
+<div class="columns">
+<div class="panel">
+<video id="reader-media" src="{{.Record.Base}}/media" controls playsinline preload="metadata" style="width:100%;aspect-ratio:16/9;background:#202821">
+</video>
+<div id="reader-line" class="muted" aria-live="polite">
+</div>
+</div>
+<div class="panel">
+<div class="meta">{{.Reader.Matches}}件 · {{.Reader.Page}} / {{.Reader.Pages}}ページ</div>{{range .Reader.Lines}}
+<div style="padding:.6rem 0;border-top:1px solid var(--line)">
+<button type="button" class="btn listen" data-ms="{{.Start}}">▶ {{clock .Start}}</button> <small>{{.Speaker}}</small>
+<div>{{.Text}}</div>
+</div>
+{{else}}
+<p>一致する台詞はありません。</p>
+{{end}}
+<div class="actions">{{if .Reader.Previous}}<a class="btn" href="{{.Reader.Previous}}">← 前へ</a>
+{{end}}{{if .Reader.Next}}<a class="btn" href="{{.Reader.Next}}">次へ →</a>
+{{end}}
+</div>
+</div>
+</div>
+
+{{else}}{{with .Record}}
+<a class="back" href="/">← 配信一覧</a>
+<section class="hero">
+<video controls preload="none" playsinline poster="{{.Base}}/preview" src="{{.Base}}/media" aria-label="元動画">
+</video>
+<div>
+<div class="meta">{{if .Episode}}<span class="num">#{{.Episode}}</span>
+{{end}}{{.Series}}</div>
+<h1>{{.Title}}</h1>
+<p class="path">{{.Relative}} · {{.GB}}</p>
+<span class="badge {{if .Chapters.Complete}}ready{{end}}">{{.State}}</span>
+</div>
+</section>
+<section class="panel workflow">
+<div class="workflow-head">
+<h2>処理工程</h2>
+<form method="post" action="{{.Base}}/jobs">
+<input type="hidden" name="analysis" value="{{.Edition.Analysis}}">
+<input type="hidden" name="edition" value="{{.Edition.Active}}">
+<button class="btn main" name="action" value="run" {{if .Job.Running}}disabled{{end}}>一括で処理</button>
+</form>
+</div>
+<p class="muted">一括処理では、上から順に全章の書き出しまで進めます。完了した文字起こし・トピック・章・字幕校正は再利用します。トピック・章の新規生成と未校正の字幕の処理にはOpenAI APIの利用料がかかります。</p>
+{{if .Issue}}<p class="error" role="alert">{{.Issue}}</p>{{end}}
+{{if .Job.Error}}<p class="error" role="alert">{{.Job.Stage}} · {{.Job.Error}}</p>{{end}}
+{{if .Job.Running}}<p role="status">{{.Job.Stage}}を実行中です。{{if eq .Job.Stage "トピック作成"}} 処理済み字幕 {{.Topics.Next}} 件。{{else if eq .Job.Stage "字幕校正"}} 校正済み字幕 {{.Proof.Next}} 件。{{end}}</p>{{end}}
+<table class="steps">
+<thead><tr><th scope="col">工程</th><th scope="col">状態</th><th scope="col">個別実行</th></tr></thead>
+<tbody>{{range $.Steps}}
+<tr><th scope="row">{{.Title}}<small>{{.Method}}{{if and (eq .Action "proofread") $.Book.Chapters}} · <a href="#chapter-selection">章を選ぶ</a>{{end}}</small></th>
+<td><span class="badge {{if eq .State "処理済み"}}ready{{end}}">{{.State}}</span>{{if .Wait}}<small>{{.Wait}}</small>{{end}}</td>
+<td><form method="post" action="{{$.Record.Base}}/jobs">
+<input type="hidden" name="analysis" value="{{$.Record.Edition.Analysis}}">
+<input type="hidden" name="edition" value="{{$.Record.Edition.Active}}">
+<button class="btn" name="action" value="{{.Action}}" aria-label="{{.Title}}を{{.Button}}" {{if .Disabled}}disabled{{end}}>{{.Button}}</button>
+</form></td></tr>{{end}}
+</tbody></table>
+<p class="workflow-totals muted">{{with .Duration}}解析した尺 {{.}} · {{end}}話者ID {{len .Transcript.Speakers}}件 · {{len .Topics.Topics}}トピック · {{len .Chapters.Chapters}}章 · API費用（概算）{{.Cost}}</p>
+{{if .Transcript.ID}}
+<details {{if .Edition.PendingAnalysis}}open{{end}}><summary>元動画の先頭から再解析</summary>
+<p class="muted">{{if .Edition.PendingAnalysis}}再解析の保存済み区間　{{clock .Reanalyzed}}。{{end}}新しい文字起こし・話者分離と話者照合が完了したら、新しい結果に切り替えます。</p>
+<form method="post" action="{{.Base}}/jobs">
+<input type="hidden" name="analysis" value="{{.Edition.Analysis}}">
+<button class="btn" name="action" value="reanalyze" {{if .Job.Running}}disabled{{end}}>{{if .Edition.PendingAnalysis}}再解析の続きを実行{{else}}文字起こし・話者分離をやり直す{{end}}</button>
+</form></details>{{end}}
+</section>
+<div class="columns"><div>
+{{if .Transcript.Complete}}<section class="panel">
+<h2>話者と文字起こし</h2>
+<p class="muted">名前付き {{$.People}}人（{{$.Named}} ID）　候補 {{$.Candidates}}件　人物が混在 {{$.Mixed}} ID</p>
+{{if $.Groups}}<p class="muted">別々の区間に現れた {{$.GroupIDs}} ID を、同じ話者の候補 {{$.Groups}} 組にまとめました。</p>{{end}}
+<div class="actions">
+<a class="btn main" href="{{.Base}}/speakers/">映像で話者を確認</a>
+<a class="btn" href="{{.Base}}/speakers/?audit=1">名前別に発話を点検</a>
+<a class="btn" href="{{.Base}}/transcript">文字起こしを読む</a>
+<a class="btn" href="{{.Base}}/transcript.srt">字幕 SRT</a>
+<a class="btn" href="{{.Base}}/transcript.json">JSON</a>
+{{if .Proof.Format}}<a class="btn" href="{{.Base}}/proofread">字幕校正の差分</a><a class="btn" href="{{.Base}}/proofread.srt">校正反映SRT</a>{{end}}
+</div>
+</section>
+{{end}}
+</div>
+<div>{{if .Chapters.Complete}}<section class="panel">
+<h2>章とトピック</h2>
+<p class="muted">{{len .Chapters.Chapters}}章 · {{len .Topics.Topics}}トピック</p>
+<a class="btn main" href="{{.Base}}/chapters">目次と引用の映像を見る</a>
+<details style="margin-top:14px">
+<summary>トピックと章を作り直す</summary>
+<p class="muted">現在の話者名で新しい目次を作成します。OpenAI APIの利用料がかかります。</p>
+<form method="post" action="{{.Base}}/jobs">
+<input type="hidden" name="edition" value="{{.Edition.Active}}">
+<button class="btn" name="action" value="retopic" {{if .Job.Running}}disabled{{end}}>目次を再生成</button>
+<input type="hidden" name="analysis" value="{{.Edition.Analysis}}">
+</form>
+</details>
+</section>
+<section class="panel">
+<h2 id="chapter-selection">章ごとの校正・Premiere書き出し</h2>{{if $.Book.Chapters}}<p class="muted">校正が完了した章は、次の書き出しで修正を字幕に反映します。ほかの章は元の台詞と自動結合で書き出します。</p>
+<details style="margin-top:14px">
+<summary>章を選んで校正・書き出し</summary>
+<form method="post" action="{{.Base}}/jobs">
+<input type="hidden" name="analysis" value="{{.Edition.Analysis}}">
+<input type="hidden" name="edition" value="{{.Edition.Active}}">{{range $.Book.Chapters}}
+<label class="chap">
+<input type="checkbox" name="chapter" value="{{.ID}}">
+<span>{{.ID}}</span>{{clock .Start}}　{{.Title}}</label>
+{{end}}
+<div class="actions"><button class="btn" name="action" value="proof-selection" data-running="{{.Job.Running}}" disabled>選択した章を校正（API利用）</button>
+<button class="btn" name="action" value="selection" data-running="{{.Job.Running}}" disabled>選択した章を書き出す</button></div>
+</form>
+</details>
+{{end}}
+<div class="files">{{range $.Exports}}
+<a href="{{$.Record.Base}}/exports/{{.}}">↓ {{if eq . "premiere"}}全章{{else}}{{.}}{{end}}（XML・字幕 ZIP）</a>
+{{end}}
+</div>
+</section>
+{{else}}
+<section class="panel">
+<h2>章とトピック</h2>
+<p class="muted">章が完成すると、ここから目次の閲覧とPremiereへの書き出しができます。</p>
+</section>
+{{end}}
+</div>
+</div>
+<footer>配信ID　{{.ID}}</footer>
+
+{{end}}{{end}}
+</main>
+</body>
+</html>
