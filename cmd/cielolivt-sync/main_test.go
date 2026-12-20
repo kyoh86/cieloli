@@ -13,13 +13,13 @@ func TestCleanTitleAndEpisode(t *testing.T) {
 		t.Fatalf("cleanTitle = %q", got)
 	}
 	if got := episode(title); got != 99 {
-		t.Fatalf("episode = %d", got)
+		t.Fatalf("episode = %g", got)
 	}
 	if got := episode("94.ねずみさんとてにみゅ"); got != 94 {
-		t.Fatalf("episode dotted = %d", got)
+		t.Fatalf("episode dotted = %g", got)
 	}
 	if got := episode("【#ストグラ】94.ねずみさんとてにみゅ"); got != 94 {
-		t.Fatalf("episode tagged dotted = %d", got)
+		t.Fatalf("episode tagged dotted = %g", got)
 	}
 	if got := cleanTitle("【#ストグラseason2】ねずみさんとダンスれんしゅう #125-②"); got != "ねずみさんとダンスれんしゅう②" {
 		t.Fatalf("cleanTitle split = %q", got)
@@ -77,6 +77,57 @@ func TestSplitEpisodeKeepsMultipleParts(t *testing.T) {
 	}
 	if second.TwitchID != "twitch-2" || second.YouTubeID != "youtube-2" {
 		t.Fatalf("second = %#v", second)
+	}
+}
+
+func TestUnmarkedFirstPartSurvivesResync(t *testing.T) {
+	first := Video{ID: "first", Title: "ねずみさんとけいトラック #11"}
+	second := Video{ID: "second", Title: "ねずみさんとけいトラック #11-②"}
+	for _, order := range [][]Video{{first, second}, {second, first}} {
+		entries := map[string]Entry{}
+		for range 2 {
+			for _, v := range order {
+				upsertYouTube(entries, v)
+			}
+			upsertTwitch(entries, Video{ID: "stream", Title: first.Title})
+			entries = stateIndex(State{Entries: sortedEntries(entries)})
+			a, b := entries["ep:011:part:01"], entries["ep:011:part:02"]
+			if len(entries) != 2 || a.YouTubeID != "first" || a.TwitchID != "stream" || b.YouTubeID != "second" || b.TwitchID != "" {
+				t.Fatalf("order %v: %#v", order, entries)
+			}
+		}
+	}
+}
+
+func TestInterludeIsSeparateFromWholeEpisode(t *testing.T) {
+	entries := map[string]Entry{}
+	a := Video{ID: "main", Title: "ねずみさんとロスハロ #171"}
+	b := Video{ID: "extra", Title: "ねずみさんととりっくおあとりーと #171.5"}
+	upsertTwitch(entries, b)
+	upsertTwitch(entries, a)
+	upsertYouTube(entries, a)
+	upsertYouTube(entries, b)
+	entries = stateIndex(State{Entries: sortedEntries(entries)})
+	main, extra := entries["ep:171"], entries["ep:171.5"]
+	if len(entries) != 2 || main.YouTubeID != "main" || main.TwitchID != "main" ||
+		extra.YouTubeID != "extra" || extra.TwitchID != "extra" || extra.Episode != 171.5 || extra.Title != "ねずみさんととりっくおあとりーと" {
+		t.Fatalf("entries = %#v", entries)
+	}
+}
+
+func TestExtractPlaylistVideo(t *testing.T) {
+	videos := extractYouTubeVideos(map[string]any{
+		"playlistVideoRenderer": map[string]any{
+			"videoId": "KjVog-RrBL4",
+			"title":   map[string]any{"runs": []any{map[string]any{"text": "【#ストグラseason2】ねずみさんと…？ #01-②"}}},
+		},
+	})
+	entries := map[string]Entry{}
+	for _, v := range videos {
+		upsertYouTube(entries, v)
+	}
+	if len(entries) != 1 || entries["ep:001:part:02"].YouTubeID != "KjVog-RrBL4" {
+		t.Fatalf("entries = %#v", entries)
 	}
 }
 
@@ -144,5 +195,35 @@ func TestParseAtWikiSeed(t *testing.T) {
 	}
 	if entries[0].Date != "2026/06/10" || entries[0].YouTubeID != "youtube-id" {
 		t.Fatalf("entry = %#v", entries[0])
+	}
+}
+
+func TestSplitAtWikiSeedUsesVideoIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seed.atwiki")
+	row := "|2026/01/09|&icon_fa(foo)&nbsp;ねずみさんとけいトラック [[01>>https://www.youtube.com/watch?v=B-CN4_SxWys]] , [[02>>https://www.youtube.com/watch?v=BKK9YJ2WjHs]]|\n"
+	if err := os.WriteFile(path, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seeds, err := parseAtWikiSeed(path)
+	if err != nil || len(seeds) != 2 {
+		t.Fatal(seeds, err)
+	}
+	for _, seedFirst := range []bool{true, false} {
+		entries := map[string]Entry{}
+		if seedFirst {
+			for _, seed := range seeds {
+				mergeSeed(entries, seed)
+			}
+		}
+		upsertYouTube(entries, Video{ID: "B-CN4_SxWys", Title: "ねずみさんとけいトラック #11"})
+		upsertYouTube(entries, Video{ID: "BKK9YJ2WjHs", Title: "ねずみさんとけいトラック #11-②"})
+		for _, seed := range seeds {
+			mergeSeed(entries, seed)
+		}
+		a, b := entries["ep:011:part:01"], entries["ep:011:part:02"]
+		if len(entries) != 2 || a.Date != "2026/01/09" || b.Date != a.Date ||
+			a.YouTubeID != "B-CN4_SxWys" || b.YouTubeID != "BKK9YJ2WjHs" {
+			t.Fatalf("seed first %v: %#v", seedFirst, entries)
+		}
 	}
 }

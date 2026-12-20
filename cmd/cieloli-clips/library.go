@@ -72,6 +72,7 @@ type recording struct {
 	Issue                                            string
 	Edition                                          libraryEdition
 	ID, Title, Series, Episode, Relative, Path, Work string
+	YouTube                                          string
 	Bytes, Modified                                  int64
 	Transcript, Topics, Chapters, Proof              resultHeader
 	Job                                              libraryJob
@@ -138,8 +139,10 @@ func (r recording) Cost() string {
 }
 func (r recording) GB() string { return fmt.Sprintf("%.1f GB", float64(r.Bytes)/1e9) }
 
-var episodeNumber = regexp.MustCompile(`(?i)(?:[#＃]\s*|第\s*|\bep\.?\s*)([0-9]+)(?:\s*[話回])?`)
+var episodeNumber = regexp.MustCompile(`(?i)(?:[#＃]\s*|第\s*|\bep\.?\s*)([0-9]+(?:\.[0-9]+)?)(?:\s*[話回])?`)
 var seriesPrefix = regexp.MustCompile(`^【([^】]+)】\s*`)
+var localEpisodePrefix = regexp.MustCompile(`^([0-9]+)-0_`)
+var youtubeSuffix = regexp.MustCompile(`\s*\[([A-Za-z0-9_-]{11})\]$`)
 
 func mediaID(path string, bytes, modified int64) string {
 	if path == "" {
@@ -150,6 +153,11 @@ func mediaID(path string, bytes, modified int64) string {
 }
 
 func (l *recordingLibrary) recordings() ([]recording, error) {
+	return l.scanRecordings(false)
+}
+
+// Keep Wiki audio out of the video player, Premiere exports and video selectors.
+func (l *recordingLibrary) scanRecordings(includeWikiAudio bool) ([]recording, error) {
 	var items []recording
 	paths := map[string]int{}
 	canonical := map[string]int{}
@@ -158,13 +166,17 @@ func (l *recordingLibrary) recordings() ([]recording, error) {
 			return err
 		}
 		if e.IsDir() {
-			if path == l.Data {
+			if path == l.Data || e.Name() == ".cieloli-downloads" {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi", ".mts", ".m2ts", ".ts", ".flv":
+		case ".mka":
+			if !includeWikiAudio || filepath.Dir(path) != filepath.Join(l.Source, wikiAudioDir) {
+				return nil
+			}
 		default:
 			return nil
 		}
@@ -179,6 +191,10 @@ func (l *recordingLibrary) recordings() ([]recording, error) {
 		rel, _ := filepath.Rel(l.Source, path)
 		r := recording{ID: id, Path: path, Relative: rel, Bytes: info.Size(), Modified: info.ModTime().UnixNano(), Work: filepath.Join(l.Data, "recordings", id)}
 		title := strings.TrimSuffix(e.Name(), filepath.Ext(path))
+		if m := youtubeSuffix.FindStringSubmatch(title); m != nil {
+			r.YouTube = m[1]
+			title = strings.TrimSuffix(title, m[0])
+		}
 		if m := seriesPrefix.FindStringSubmatch(title); m != nil {
 			r.Series = m[1]
 			title = strings.TrimPrefix(title, m[0])
@@ -186,7 +202,11 @@ func (l *recordingLibrary) recordings() ([]recording, error) {
 		if m := episodeNumber.FindStringSubmatch(title); m != nil {
 			r.Episode = m[1]
 			title = strings.Replace(title, m[0], "", 1)
+		} else if m := localEpisodePrefix.FindStringSubmatch(title); m != nil {
+			r.Episode = m[1]
+			title = strings.TrimPrefix(title, m[0])
 		}
+		r.Episode = strings.TrimLeft(r.Episode, "0")
 		r.Title = strings.TrimSpace(title)
 		if r.Title == "" {
 			r.Title = e.Name()
@@ -296,8 +316,8 @@ func (l *recordingLibrary) recordings() ([]recording, error) {
 		}
 	}
 	slices.SortFunc(items, func(a, b recording) int {
-		ai, _ := strconv.Atoi(a.Episode)
-		bi, _ := strconv.Atoi(b.Episode)
+		ai, _ := strconv.ParseFloat(a.Episode, 64)
+		bi, _ := strconv.ParseFloat(b.Episode, 64)
 		if ai > bi {
 			return -1
 		}
@@ -309,7 +329,11 @@ func (l *recordingLibrary) recordings() ([]recording, error) {
 	return items, nil
 }
 func (l *recordingLibrary) find(selector string) (recording, error) {
-	items, err := l.recordings()
+	return l.findRecording(selector, false)
+}
+
+func (l *recordingLibrary) findRecording(selector string, includeWikiAudio bool) (recording, error) {
+	items, err := l.scanRecordings(includeWikiAudio)
 	if err != nil {
 		return recording{}, err
 	}
@@ -318,7 +342,7 @@ func (l *recordingLibrary) find(selector string) (recording, error) {
 		if selector == r.ID || selector == r.Relative || selector == r.Path {
 			return r, nil
 		}
-		if r.Episode != "" && strings.TrimPrefix(selector, "#") == r.Episode {
+		if r.Episode != "" && strings.TrimLeft(strings.TrimPrefix(selector, "#"), "0") == r.Episode {
 			found = append(found, r)
 		}
 	}
@@ -399,7 +423,7 @@ func openLibrary(data, src string) (*recordingLibrary, error) {
 }
 
 func libraryCommand(ctx context.Context, args []string) error {
-	const usage = "usage: cieloli-clips library {init -source DIR|list|run ID...|transcribe ID...|match ID...|topics ID...|chapters ID...|proofread ID [CHAPTER...]|analyze ID...|reanalyze ID...|retopic ID...|export ID [CHAPTER...]} | serve [-port PORT]"
+	const usage = "usage: cieloli-clips library {init -source DIR|list|download [-audio-only] [-dry-run] EP...|wiki [-dry-run] EP...|run ID...|transcribe ID...|match ID...|topics ID...|chapters ID...|proofread ID [CHAPTER...]|analyze ID...|reanalyze ID...|retopic ID...|export ID [CHAPTER...]} | serve [-port PORT]"
 	action := args[0]
 	args = args[1:]
 	if action == "library" {
@@ -413,6 +437,9 @@ func libraryCommand(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet(action, flag.ContinueOnError)
 	data := f.String("data", ".cieloli", "analysis and library settings directory")
 	src := f.String("source", "", "video directory (overrides library settings)")
+	if action == "download" || action == "wiki" {
+		return archiveCommand(ctx, f, args, data, src)
+	}
 	port := f.Int("port", 8770, "local web port")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -459,7 +486,9 @@ func libraryCommand(ctx context.Context, args []string) error {
 		}
 		var recordings []recording
 		for _, id := range ids {
-			r, err := l.find(id)
+			// An explicit Wiki audio path can be resumed without starting paid extraction.
+			audio := action == "transcribe" && strings.EqualFold(filepath.Ext(id), ".mka")
+			r, err := l.findRecording(id, audio)
 			if err != nil {
 				return err
 			}

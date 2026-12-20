@@ -24,7 +24,13 @@ const sampleRate = 16000
 
 func audioDecodeArgs(path string, start, length int64) []string {
 	seconds := func(ms int64) string { return fmt.Sprintf("%d.%03d", ms/1000, ms%1000) }
-	return []string{"-nostdin", "-v", "error", "-ss", seconds(start), "-i", path, "-t", seconds(length), "-map", "0:a:0", "-ac", "1", "-ar", "16000"}
+	args := []string{"-nostdin", "-v", "error", "-ss", seconds(start), "-i", path, "-t", seconds(length), "-map", "0:a:0", "-ac", "1", "-ar", "16000"}
+	if strings.EqualFold(filepath.Ext(path), ".mka") {
+		// Matroska timestamps can leave a short gap after seeking into Opus.
+		// Align PCM to the requested interval so a short block only signals EOF.
+		args = append(args, "-af", "aresample=16000:async=1:first_pts=0")
+	}
+	return args
 }
 
 func readAudio(ctx context.Context, path string, start, length int64) ([]float32, error) {
@@ -42,9 +48,43 @@ func readAudio(ctx context.Context, path string, start, length int64) ([]float32
 }
 
 func transcribe(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int) ([]word, error) {
-	words, err := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads)
-	if !errors.Is(err, errWordTiming) || len(samples) < 4*sampleRate {
+	return transcribeAt(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, 0)
+}
+
+// origin is for diagnostics only. Returned word times are relative to samples.
+func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int, origin int64) ([]word, error) {
+	words, err := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "verbatim", 0)
+	if !errors.Is(err, errWordTiming) {
 		return words, err
+	}
+	if len(samples) < 10*sampleRate {
+		end := origin + (int64(len(samples))+15)/16
+		interval := clockTime(origin) + "–" + clockTime(end)
+		leaf := len(samples) < 4*sampleRate
+		if leaf {
+			// Clean mode can break a verbatim loop on a filler.
+			fmt.Fprintf(os.Stderr, "%s: 単語時刻を取得できないため、この区間だけ clean モードで再認識します\n", interval)
+			words, retryErr := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "clean", 0)
+			if retryErr != nil && !errors.Is(retryErr, errWordTiming) {
+				return nil, fmt.Errorf("%s: clean モードでの再認識に失敗: %w", interval, retryErr)
+			}
+			if retryErr == nil && len(words) > 0 {
+				return words, nil
+			}
+		}
+		// Keep adjacent short utterances together before splitting again.
+		// VAD padding stays inside this slice and does not move its origin.
+		fmt.Fprintf(os.Stderr, "%s: 発話の前後を最大500msずつ含めて再認識します\n", interval)
+		words, retryErr := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "verbatim", 500)
+		if retryErr != nil && (leaf || !errors.Is(retryErr, errWordTiming)) {
+			return nil, fmt.Errorf("%s: 再認識に失敗: %w", interval, retryErr)
+		}
+		if retryErr == nil && len(words) > 0 {
+			return words, nil
+		}
+		if leaf {
+			return nil, fmt.Errorf("%s: 発話を復元できませんでした: %w", interval, err)
+		}
 	}
 	// Re-decode smaller stretches if the decoder couldn't align its output. Cut
 	// on a quiet 20 ms frame near the middle; all source samples are retained.
@@ -62,15 +102,15 @@ func transcribe(ctx context.Context, runtimeDir, modelFile, tmp string, samples 
 		}
 	}
 	fmt.Fprintf(os.Stderr, "retrying word alignment in shorter audio spans (%.1fs + %.1fs)\n", float64(split)/sampleRate, float64(len(samples)-split)/sampleRate)
-	left, err := transcribe(ctx, runtimeDir, modelFile, tmp, samples[:split], lang, threads)
-	if err != nil {
-		return nil, err
-	}
-	right, err := transcribe(ctx, runtimeDir, modelFile, tmp, samples[split:], lang, threads)
+	left, err := transcribeAt(ctx, runtimeDir, modelFile, tmp, samples[:split], lang, threads, origin)
 	if err != nil {
 		return nil, err
 	}
 	offset := int64(split) * 1000 / sampleRate
+	right, err := transcribeAt(ctx, runtimeDir, modelFile, tmp, samples[split:], lang, threads, origin+offset)
+	if err != nil {
+		return nil, err
+	}
 	for i := range right {
 		right[i].Start += offset
 		right[i].End += offset
@@ -80,7 +120,7 @@ func transcribe(ctx context.Context, runtimeDir, modelFile, tmp string, samples 
 
 var errWordTiming = errors.New("CrispASR word alignment failed")
 
-func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int) ([]word, error) {
+func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int, mode string, padMS int) ([]word, error) {
 	wav := filepath.Join(tmp, "input.wav")
 	audio := sherpa.GeneratedAudio{SampleRate: sampleRate, Samples: samples}
 	if !audio.Save(wav) {
@@ -92,9 +132,12 @@ func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samp
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(runtimeDir, "crispasr", "crispasr"),
-		"--backend", "cohere_v2", "-m", filepath.Join(runtimeDir, modelFile),
+		"--backend", "cohere_v2", "-m", filepath.Join(runtimeDir, modelFile), "--transcript-mode", mode,
 		"--vad", "-vm", filepath.Join(runtimeDir, "silero.bin"), "--strict-pipeline",
 		"-l", lang, "-t", strconv.Itoa(threads), "-f", wav, "-ojf", "-of", base, "--require-word-timestamps")
+	if padMS > 0 {
+		cmd.Args = append(cmd.Args, "--vad-speech-pad-ms", strconv.Itoa(padMS))
+	}
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	if err := cmd.Run(); err != nil {
@@ -283,7 +326,7 @@ func analyze(ctx context.Context, input, out, dir, store, lang, model, diarModel
 			activity := attributeSpeakers(d.voices, samples, parts, &t, offset, voices)
 			t.DiarizationMS += time.Since(before).Milliseconds()
 			before = time.Now()
-			words, err := transcribe(ctx, dir, modelFile, tmp, samples, lang, threads)
+			words, err := transcribeAt(ctx, dir, modelFile, tmp, samples, lang, threads, offset)
 			if err != nil {
 				return err
 			}

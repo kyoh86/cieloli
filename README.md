@@ -2,7 +2,7 @@
 
 配信動画の編集と、配信アーカイブ一覧の管理に使う2つのツール。Goコマンドの実行例はいずれも、リポジトリのルートで `go run` を使う。
 
-- **cieloli-clips** は、元動画を文字起こしし、映像で話者を確認して、選んだ章をPremiere Pro用のタイムラインと字幕に書き出す。WebとCLIで同じ配信ライブラリを操作できる。[セットアップと使い方](cmd/cieloli-clips/README.md)
+- **cieloli-clips** は、配信動画を取得して文字起こしし、Wikiの「できごと」候補やPremiere Pro用のタイムラインと字幕を作る。WebとCLIで同じ配信ライブラリを操作できる。[セットアップと使い方](cmd/cieloli-clips/README.md)
 - **cielolivt-sync** は、Twitch・YouTubeの配信情報をローカルの台帳に保存し、月別のatwiki表を出力する。[同期と出力の手順](cmd/cielolivt-sync/README.md)
 
 ## YouTube の元動画を保存する
@@ -13,7 +13,22 @@ WSL の Firefox、mise でインストールした `yt-dlp`、`ffmpeg` と `ffpr
 ./download-youtube.sh --login
 ```
 
-以後は動画 URL を引用符で囲んで渡す。`list=` 付きの動画 URL でも指定した 1 本だけを取得する。実行ごとに Firefox の現在の Cookie を読み、ログインの有効期限が切れたら同じ `--login` で入り直す。
+実行ごとに Firefox の現在の Cookie を読み、ログインの有効期限が切れたら同じ `--login` で入り直す。
+
+### 台帳の話数からライブラリに保存する
+
+[動画フォルダを登録](cmd/cieloli-clips/README.md#ライブラリを開く)したら、台帳の話数で取得できる。`-dry-run` で保存先と再利用する動画を確認し、外して実行する。動画の取得にOpenAI APIは使わない。
+
+```sh
+go run ./cmd/cieloli-clips library download -dry-run 8-10
+go run ./cmd/cieloli-clips library download 8-10
+```
+
+[Wikiの候補まで一括で作る](cmd/cieloli-clips/README.md#wikiのできごとを下書きする)場合は、`go run ./cmd/cieloli-clips library wiki 8-10` だけでよい。未取得の回は音声だけを保存する。OpenAI APIを使わずに音声を先に取得する場合は `library download -audio-only 8-10` を使う。
+
+### URLからPremiere用のコピーも作る
+
+動画 URL を引用符で囲んで渡す。`list=` 付きの動画 URL でも指定した 1 本だけを取得する。
 
 ```sh
 ./download-youtube.sh 'https://www.youtube.com/watch?v=OmjbuGKVcfI&list=PLzVKcE8l663ZkkZShsuQY1rYMjoqhWPp9'

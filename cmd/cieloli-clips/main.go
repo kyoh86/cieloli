@@ -153,7 +153,7 @@ func defaultRuntimeDir() string {
 }
 
 func run(ctx context.Context, args []string) error {
-	const usage = "usage: cieloli-clips {library|serve|analyze|speakers|label|label-review|match-speakers|show|clips|topics|chapters|pick|premiere} [options]"
+	const usage = "usage: cieloli-clips {library|serve|analyze|speakers|label|label-review|match-speakers|show|clips|topics|chapters|wiki-names|wiki-events|wiki-export|pick|premiere} [options]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -169,6 +169,12 @@ func run(ctx context.Context, args []string) error {
 		return topicsCommand(ctx, f, args[1:], responsesURL)
 	case "chapters":
 		return chaptersCommand(ctx, f, args[1:], responsesURL)
+	case "wiki-names":
+		return wikiNamesCommand(f, args[1:], os.Stdout)
+	case "wiki-events":
+		return wikiEventsCommand(ctx, f, args[1:], responsesURL)
+	case "wiki-export":
+		return wikiExportCommand(f, args[1:], os.Stdout)
 	case "pick":
 		return pickCommand(f, args[1:])
 	case "premiere":

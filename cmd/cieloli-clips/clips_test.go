@@ -221,3 +221,93 @@ echo '{"transcription":[{"text":"声","words":[{"text":"声","offsets":{"from":1
 		t.Fatalf("words: %+v, err %v", got, err)
 	}
 }
+
+func TestShortAlignmentRetry(t *testing.T) {
+	// Episode 2 needed clean decoding. Episode 1 part 2 had no timed
+	// words in either mode until VAD included more context.
+	const fakeASR = `#!/bin/sh
+set -eu
+case " $* " in *" --strict-pipeline "*" --require-word-timestamps "*) ;; *) exit 2 ;; esac
+pad=
+while test "$#" -gt 0; do
+  case "$1" in
+    --transcript-mode) shift; mode="$1" ;;
+    --vad-speech-pad-ms) shift; pad="$1" ;;
+    -of) shift; base="$1" ;;
+  esac
+  shift
+done
+echo "$mode$pad" >> "$base.calls"
+if test "$SCENARIO" = other || { test "$SCENARIO" = clean_error && test "$mode" = clean; }; then
+  echo "model load failed" >&2
+  exit 1
+fi
+if test "$pad" = 500 && test "$SCENARIO" = padded; then
+  echo '{"transcription":[{"text":"うそうそうそうそ。","words":[{"text":"うそうそうそうそ","offsets":{"from":1710,"to":3150}}]}]}' > "$base.json"
+  exit 0
+fi
+if test "$pad" = 500 && test "$SCENARIO" = adjacent; then
+  echo '{"transcription":[{"text":"前後","words":[{"text":"前","offsets":{"from":1670,"to":3120}},{"text":"後","offsets":{"from":4180,"to":6190}}]}]}' > "$base.json"
+  exit 0
+fi
+if { test "$mode" = verbatim && test -z "$pad"; } || test "$SCENARIO" = unaligned || test "$SCENARIO" = padded; then
+  echo "word timestamps required" >&2
+  exit 31
+fi
+if test "$SCENARIO" = empty; then
+  echo '{"transcription":[]}' > "$base.json"
+else
+  echo '{"transcription":[{"text":"そういうことね。","words":[{"text":"そういうことね","offsets":{"from":2690,"to":3570}}]}]}' > "$base.json"
+fi
+`
+	for _, scenario := range []string{"recovered", "padded", "adjacent", "unaligned", "empty", "other", "clean_error"} {
+		t.Run(scenario, func(t *testing.T) {
+			tmp := t.TempDir()
+			bin := filepath.Join(tmp, "crispasr", "crispasr")
+			if err := os.Mkdir(filepath.Dir(bin), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bin, []byte(fakeASR), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SCENARIO", scenario)
+			n, origin := 63040, int64(16725800)
+			if scenario == "adjacent" {
+				n, origin = 6980*16, 4160840
+			}
+			got, err := transcribeAt(context.Background(), tmp, "test.gguf", tmp, make([]float32, n), "ja", 1, origin)
+			wantCalls := "verbatim\nclean\n"
+			switch scenario {
+			case "recovered":
+				if err != nil || len(got) != 1 || got[0].Start != 2690 || got[0].End != 3570 || got[0].Text != "そういうことね" {
+					t.Fatal(got, err)
+				}
+			case "padded":
+				wantCalls += "verbatim500\n"
+				if err != nil || len(got) != 1 || got[0].Start != 1710 || got[0].End != 3150 || got[0].Text != "うそうそうそうそ" {
+					t.Fatal(got, err)
+				}
+			case "adjacent":
+				wantCalls = "verbatim\nverbatim500\n"
+				if err != nil || len(got) != 2 || got[0].Start != 1670 || got[1].End != 6190 {
+					t.Fatal(got, err)
+				}
+			case "other", "clean_error":
+				if scenario == "other" {
+					wantCalls = "verbatim\n"
+				}
+				if err == nil || !strings.Contains(err.Error(), "model load failed") {
+					t.Fatal(err)
+				}
+			default:
+				wantCalls += "verbatim500\n"
+				if !errors.Is(err, errWordTiming) || !strings.Contains(err.Error(), "04:38:45.800–04:38:49.740") {
+					t.Fatal(err)
+				}
+			}
+			if calls, err := os.ReadFile(filepath.Join(tmp, "asr.calls")); err != nil || string(calls) != wantCalls {
+				t.Fatal(string(calls), err)
+			}
+		})
+	}
+}

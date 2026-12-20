@@ -1,2 +1,5 @@
 [tools]
 yt-dlp = "latest"
+
+[env]
+_.file = ".openai-token.env"

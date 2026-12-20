@@ -22,14 +22,14 @@ import (
 const twitchClientID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 
 type Entry struct {
-	Key        string `json:"key"`
-	Episode    int    `json:"episode,omitempty"`
-	Date       string `json:"date"`
-	Title      string `json:"title"`
-	TwitchID   string `json:"twitch_id,omitempty"`
-	YouTubeID  string `json:"youtube_id,omitempty"`
-	Source     string `json:"source"`
-	LastSeenAt string `json:"last_seen_at"`
+	Key        string  `json:"key"`
+	Episode    float64 `json:"episode,omitempty"`
+	Date       string  `json:"date"`
+	Title      string  `json:"title"`
+	TwitchID   string  `json:"twitch_id,omitempty"`
+	YouTubeID  string  `json:"youtube_id,omitempty"`
+	Source     string  `json:"source"`
+	LastSeenAt string  `json:"last_seen_at"`
 }
 
 type State struct {
@@ -46,7 +46,7 @@ type Video struct {
 func main() {
 	var (
 		channel      = flag.String("twitch-channel", "cielolivt", "Twitch channel login")
-		youtubeURL   = flag.String("youtube-url", "https://www.youtube.com/@cieloliVT/videos", "YouTube channel videos URL")
+		youtubeURL   = flag.String("youtube-url", "https://www.youtube.com/@cieloliVT/videos", "YouTube channel videos or playlist URL")
 		statePath    = flag.String("state", "cielolivt-streams.json", "state JSON path")
 		seedPath     = flag.String("seed-atwiki", "", "existing atwiki table path to seed dates and links")
 		outPath      = flag.String("out", "", "atwiki output path; stdout when empty")
@@ -153,10 +153,9 @@ func saveState(path string, st State) error {
 func stateIndex(st State) map[string]Entry {
 	out := make(map[string]Entry, len(st.Entries))
 	for _, e := range st.Entries {
-		if e.Key == "" {
+		if e.Key == "" || strings.HasPrefix(e.Key, "ep:") {
+			e.Title = resolvePart(out, e.Title, e.Episode)
 			e.Key = keyFor(e.Title, e.Episode)
-		} else if key := keyFor(e.Title, e.Episode); strings.HasPrefix(e.Key, "ep:") && key != e.Key {
-			e.Key = key
 		}
 		out[e.Key] = e
 	}
@@ -164,16 +163,10 @@ func stateIndex(st State) map[string]Entry {
 }
 
 func upsertTwitch(entries map[string]Entry, v Video) {
-	title := cleanTitle(v.Title)
 	ep := episode(v.Title)
+	title := resolvePart(entries, cleanTitle(v.Title), ep)
 	key := keyFor(title, ep)
-	e, ok := entries[key]
-	if !ok && ep != 0 {
-		if candidate, candidateKey, exists := matchByEpisode(entries, title, ep); exists {
-			e = candidate
-			key = candidateKey
-		}
-	}
+	e := entries[key]
 	if e.Key == "" {
 		e.Key = key
 		e.Title = title
@@ -203,20 +196,18 @@ func upsertTwitch(entries map[string]Entry, v Video) {
 }
 
 func upsertYouTube(entries map[string]Entry, v Video) {
-	title := cleanTitle(v.Title)
 	ep := episode(v.Title)
+	title := resolvePart(entries, cleanTitle(v.Title), ep)
 	key := keyFor(title, ep)
 	e, ok := entries[key]
 	if !ok && ep != 0 {
-		if candidate, candidateKey, exists := matchByEpisode(entries, title, ep); exists {
-			e = candidate
-			key = candidateKey
-			ok = true
-		}
-	}
-	if !ok && ep != 0 {
 		titleKey := keyFor(title, 0)
-		if candidate, exists := entries[titleKey]; exists {
+		// A numbered link in an atwiki row can carry a part marker that
+		// the original YouTube title lacks. Prefer its exact video ID.
+		if seed, found := entryByYouTubeID(entries, v.ID); found && seed.Episode == 0 {
+			titleKey = seed.Key
+		}
+		if candidate, exists := entries[titleKey]; exists && (candidate.YouTubeID == "" || candidate.YouTubeID == v.ID) {
 			e = candidate
 			key = titleKey
 			ok = true
@@ -243,19 +234,26 @@ func upsertYouTube(entries map[string]Entry, v Video) {
 	entries[key] = e
 }
 
+func entryByYouTubeID(entries map[string]Entry, id string) (Entry, bool) {
+	if id != "" {
+		for _, e := range entries {
+			if e.YouTubeID == id {
+				return e, true
+			}
+		}
+	}
+	return Entry{}, false
+}
+
 func mergeSeed(entries map[string]Entry, seed Entry) {
 	key := seed.Key
-	if key == "" {
+	if existing, ok := entryByYouTubeID(entries, seed.YouTubeID); ok {
+		key = existing.Key
+	} else if key == "" || seed.Episode != 0 {
+		seed.Title = resolvePart(entries, seed.Title, seed.Episode)
 		key = keyFor(seed.Title, seed.Episode)
 	}
 	e, ok := entries[key]
-	if !ok && seed.Episode != 0 {
-		if candidate, candidateKey, exists := matchByEpisode(entries, seed.Title, seed.Episode); exists {
-			e = candidate
-			key = candidateKey
-			ok = true
-		}
-	}
 	if !ok {
 		e = Entry{Key: key}
 	}
@@ -286,29 +284,34 @@ func mergeSeed(entries map[string]Entry, seed Entry) {
 	entries[key] = e
 }
 
-func matchByEpisode(entries map[string]Entry, title string, ep int) (Entry, string, bool) {
-	part := titlePart(title)
-	var fallback Entry
-	fallbackKey := ""
-	fallbackCount := 0
-	for key, candidate := range entries {
-		if candidate.Episode != ep {
-			continue
-		}
-		if part != "" && titlePart(candidate.Title) == part {
-			return candidate, key, true
-		}
-		if normalizeTitle(candidate.Title) == normalizeTitle(title) {
-			return candidate, key, true
-		}
-		fallback = candidate
-		fallbackKey = key
-		fallbackCount++
+// Some archives label only the continuation (#11 and #11-②). When the
+// titles agree, give the unmarked first video its own key in either order.
+func resolvePart(entries map[string]Entry, title string, ep float64) string {
+	if ep == 0 {
+		return title
 	}
-	if part == "" && fallbackCount == 1 {
-		return fallback, fallbackKey, true
+	base := strings.TrimSpace(partSuffixRe.ReplaceAllString(title, ""))
+	if base == title {
+		for _, suffix := range []string{"①", "②"} {
+			if part, ok := entries[keyFor(base+suffix, ep)]; ok &&
+				normalizeTitle(part.Title) == normalizeTitle(base+suffix) {
+				return base + "①"
+			}
+		}
+		return title
 	}
-	return Entry{}, "", false
+	key := keyFor(base, ep)
+	first, ok := entries[key]
+	if !ok || normalizeTitle(first.Title) != normalizeTitle(base) {
+		return title
+	}
+	first.Title += "①"
+	first.Key = keyFor(first.Title, ep)
+	if _, exists := entries[first.Key]; !exists {
+		delete(entries, key)
+		entries[first.Key] = first
+	}
+	return title
 }
 
 func sortedEntries(entries map[string]Entry) []Entry {
@@ -432,7 +435,12 @@ func fetchTwitch(ctx context.Context, channel string, limit int) ([]Video, error
 }
 
 func fetchYouTube(ctx context.Context, videosURL string, maxPages int) ([]Video, error) {
-	body, err := get(ctx, videosURL, nil)
+	if u, err := url.Parse(videosURL); err == nil && u.Path == "/watch" && u.Query().Get("list") != "" {
+		u.Path = "/playlist"
+		u.RawQuery = "list=" + url.QueryEscape(u.Query().Get("list"))
+		videosURL = u.String()
+	}
+	body, err := get(ctx, videosURL, map[string]string{"Accept-Language": "ja"})
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +470,7 @@ func fetchYouTube(ctx context.Context, videosURL string, maxPages int) ([]Video,
 		pages++
 		payload := map[string]any{
 			"context": map[string]any{
-				"client": map[string]any{"clientName": "WEB", "clientVersion": clientVersion},
+				"client": map[string]any{"clientName": "WEB", "clientVersion": clientVersion, "hl": "ja"},
 			},
 			"continuation": token,
 		}
@@ -497,6 +505,9 @@ func extractYouTubeVideos(root any) []Video {
 			return
 		}
 		video, ok := asMap(m["videoRenderer"])
+		if !ok {
+			video, ok = asMap(m["playlistVideoRenderer"])
+		}
 		if ok {
 			id := stringField(video, "videoId")
 			title := textField(video["title"])
@@ -566,29 +577,33 @@ func parseAtWikiSeed(path string) ([]Entry, error) {
 		if date == "~配信日" || date == "" {
 			continue
 		}
-		link := atwikiLinkRe.FindStringSubmatch(m[2])
-		if len(link) < 3 {
-			continue
-		}
-		title := cleanTitle(link[1])
-		url := html.UnescapeString(link[2])
-		e := Entry{
-			Key:    keyFor(title, episode(title)),
-			Date:   date,
-			Title:  title,
-			Source: "seed",
-		}
-		if id := firstSubmatch(youtubeIDRe, url); id != "" {
-			e.YouTubeID = id
-			e.Source = "youtube"
-		}
-		if id := firstSubmatch(twitchIDRe, url); id != "" {
-			e.TwitchID = id
-			if e.Source == "seed" {
-				e.Source = "twitch"
+		links := atwikiLinkRe.FindAllStringSubmatch(m[2], -1)
+		for _, link := range links {
+			label := link[1]
+			// A row may have a shared title followed by links named 01, 02.
+			if n, err := strconv.Atoi(label); err == nil && n >= 1 && n <= 20 && len(links) > 1 {
+				prefix, _, _ := strings.Cut(m[2], "[[")
+				if i := strings.LastIndex(prefix, "&nbsp;"); i >= 0 {
+					prefix = prefix[i+len("&nbsp;"):]
+				}
+				label = strings.TrimSpace(prefix) + string('①'+rune(n-1))
 			}
+			ep := episode(label)
+			title := cleanTitle(label)
+			url := html.UnescapeString(link[2])
+			e := Entry{Key: keyFor(title, ep), Episode: ep, Date: date, Title: title, Source: "seed"}
+			if id := firstSubmatch(youtubeIDRe, url); id != "" {
+				e.YouTubeID = id
+				e.Source = "youtube"
+			}
+			if id := firstSubmatch(twitchIDRe, url); id != "" {
+				e.TwitchID = id
+				if e.Source == "seed" {
+					e.Source = "twitch"
+				}
+			}
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
 	return out, nil
 }
@@ -775,8 +790,8 @@ func wanted(title, include, season string) bool {
 var (
 	bracketPrefix       = regexp.MustCompile(`^【[^】]*】\s*`)
 	episodePartSuffixRe = regexp.MustCompile(`\s*#\d+[-ー－―]?([①-⑳])\s*$`)
-	episodeSuffix       = regexp.MustCompile(`\s*#\d+(?:[-ー－―]?[①-⑳0-9]+)?\s*$`)
-	episodeRe           = regexp.MustCompile(`(?:#|^)(\d+)(?:[.．])?`)
+	episodeSuffix       = regexp.MustCompile(`\s*#\d+(?:[.．]\d+)?(?:[-ー－―]?[①-⑳0-9]+)?\s*$`)
+	episodeRe           = regexp.MustCompile(`(?:#|^)(\d+(?:[.．]\d+)?)`)
 	partSuffixRe        = regexp.MustCompile(`([①-⑳])\s*$`)
 	spaceRe             = regexp.MustCompile(`\s+`)
 )
@@ -794,7 +809,7 @@ func cleanTitle(title string) string {
 	return title
 }
 
-func episode(title string) int {
+func episode(title string) float64 {
 	title = html.UnescapeString(title)
 	title = strings.TrimSpace(title)
 	title = bracketPrefix.ReplaceAllString(title, "")
@@ -802,15 +817,23 @@ func episode(title string) int {
 	if len(m) < 2 {
 		return 0
 	}
-	return mustAtoi(m[1])
+	n, err := strconv.ParseFloat(strings.ReplaceAll(m[1], "．", "."), 64)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
-func keyFor(title string, ep int) string {
+func keyFor(title string, ep float64) string {
 	if ep != 0 {
-		if part := titlePart(title); part != "" {
-			return fmt.Sprintf("ep:%03d:%s", ep, part)
+		key := fmt.Sprintf("ep:%03d", int(ep))
+		if _, fraction, ok := strings.Cut(strconv.FormatFloat(ep, 'f', -1, 64), "."); ok {
+			key += "." + fraction
 		}
-		return fmt.Sprintf("ep:%03d", ep)
+		if part := titlePart(title); part != "" {
+			key += ":" + part
+		}
+		return key
 	}
 	return "title:" + normalizeTitle(title)
 }

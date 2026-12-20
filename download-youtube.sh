@@ -2,10 +2,16 @@
 set -euo pipefail
 
 usage() {
-    echo "使い方: $0 --login または $0 'YouTube の動画 URL'" >&2
+    echo "使い方: $0 --login または $0 [--place 保存先.mp4|保存先.mka] 'YouTube の動画 URL'" >&2
     exit 2
 }
 
+target=
+if [[ ${1:-} == --place ]]; then
+    [[ $# == 3 && ( $2 == /*.mp4 || $2 == /*.mka ) ]] || usage
+    target=$2
+    shift 2
+fi
 [[ $# == 1 ]] || usage
 export PATH="$PATH:$HOME/.local/bin:/snap/bin"
 profile=${CIELOLI_FIREFOX_PROFILE:-"$HOME/cieloli-firefox"}
@@ -38,24 +44,87 @@ fi
 
 cd -- "$(dirname -- "$0")"
 lock_dir=".cieloli/youtube/$video_id"
-mkdir -p -- "$lock_dir" premiere
+mkdir -p -- "$lock_dir"
 exec {lock}<"$lock_dir"
 flock "$lock"
 
+download() {
+    mise exec -- env -u OPENAI_API_KEY yt-dlp \
+        --ignore-config \
+        --cookies-from-browser "firefox:$profile" \
+        --remote-components ejs:github \
+        --no-playlist \
+        --no-overwrites \
+        "$@" -- "$url"
+}
+
+download_video() {
+    download -S 'res,fps,vcodec:h264,acodec:aac' \
+        --merge-output-format mp4 --remux-video mp4 "$@"
+}
+
+download_audio() {
+    local attempt rc message
+    local -a check=()
+    for attempt in 1 2 3; do
+        # A transiently incomplete format list needs a fresh extraction.
+        # Keep progress on stdout (fd 3) and inspect only yt-dlp's stderr.
+        rc=0
+        message=$(download -f ba -S 'acodec:aac' --remux-video mka \
+            "${check[@]}" "$@" 2>&1 >&3) || rc=$?
+        if [[ -n $message ]]; then
+            printf '%s\n' "$message" >&2
+        fi
+        if (( rc == 0 )) || [[ $message != *'Requested format is not available'* ]]; then
+            return "$rc"
+        fi
+        if (( attempt == 3 )); then
+            echo "音声単独の形式を選べませんでした。映像は取得せず中断します ($video_id)。" >&2
+            return "$rc"
+        fi
+        echo "音声形式の一覧を再取得し、利用できる音声を確認します（再試行 $attempt/2）。" >&2
+        sleep "$((attempt * 2))"
+        check=(--check-formats)
+    done
+} 3>&1
+
+if [[ -n $target ]]; then
+    if [[ -e $target || -L $target ]]; then
+        echo "保存先が既にあります: $target" >&2
+        exit 1
+    fi
+    # Keep partial downloads on the destination volume, outside the library index.
+    staging="${target%/*}/.cieloli-downloads"
+    mkdir -p -- "$staging"
+    placement=(--abort-on-unavailable-fragments -P "$staging" -o '%(id)s.%(ext)s')
+    if [[ $target == *.mka ]]; then
+        # Accept only audio-only streams. Matroska can store AAC or Opus without re-encoding.
+        download_audio "${placement[@]}"
+    else
+        download_video -f 'bv[height<=1080]+ba/b[height<=1080]' "${placement[@]}"
+    fi
+    source_file="$staging/$video_id.${target##*.}"
+    streams=$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$source_file")
+    if [[ $target == *.mka && ( $streams != *audio* || $streams == *video* ) ]]; then
+        echo "音声のみのファイルではありません: $source_file" >&2
+        exit 1
+    elif [[ $target == *.mp4 && ( $streams != *video* || $streams != *audio* ) ]]; then
+        echo "映像と音声が揃っていません: $source_file" >&2
+        exit 1
+    fi
+    mv -nT -- "$source_file" "$target"
+    if [[ -e $source_file ]]; then
+        echo "保存先を上書きせず中断しました: $target" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+mkdir -p -- premiere
 work=$(mktemp -d -- premiere/.convert.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-mise exec -- yt-dlp \
-    --ignore-config \
-    --cookies-from-browser "firefox:$profile" \
-    --remote-components ejs:github \
-    --no-playlist \
-    --no-overwrites \
-    -f 'bv[height=1080]+ba/b[height=1080]' \
-    -S 'res,fps,vcodec:h264,acodec:aac' \
-    --merge-output-format mp4 \
-    --remux-video mp4 \
-    --print-to-file after_move:filepath "$work/download.path" \
-    -- "$url"
+download_video -f 'bv[height=1080]+ba/b[height=1080]' \
+    --print-to-file after_move:filepath "$work/download.path"
 
 source_file=$(<"$work/download.path")
 output="premiere/${source_file##*/}"

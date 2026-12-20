@@ -10,15 +10,6 @@
       "last_seen_at": "2026-12-18T16:58:13+09:00"
     },
     {
-      "key": "ep:011:part:02",
-      "episode": 11,
-      "date": "yyyy/mm/dd",
-      "title": "ねずみさんとけいトラック②",
-      "youtube_id": "BKK9YJ2WjHs",
-      "source": "youtube",
-      "last_seen_at": "2026-12-18T16:58:13+09:00"
-    },
-    {
       "key": "ep:021",
       "episode": 21,
       "date": "yyyy/mm/dd",
@@ -100,6 +91,24 @@
       "last_seen_at": "2026-10-26T23:46:45+09:00"
     },
     {
+      "key": "ep:001:part:01",
+      "episode": 1,
+      "date": "2025/12/19",
+      "title": "ねずみさんと…？①",
+      "youtube_id": "OmjbuGKVcfI",
+      "source": "youtube",
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
+    },
+    {
+      "key": "ep:001:part:02",
+      "episode": 1,
+      "date": "2025/12/19",
+      "title": "ねずみさんと…？②",
+      "youtube_id": "KjVog-RrBL4",
+      "source": "youtube",
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
+    },
+    {
       "key": "ep:002",
       "episode": 2,
       "date": "2025/12/24",
@@ -172,13 +181,22 @@
       "last_seen_at": "2026-12-18T16:58:13+09:00"
     },
     {
-      "key": "ep:011",
+      "key": "ep:011:part:01",
       "episode": 11,
       "date": "2026/01/09",
-      "title": "ねずみさんとけいトラック",
+      "title": "ねずみさんとけいトラック①",
+      "youtube_id": "B-CN4_SxWys",
+      "source": "youtube",
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
+    },
+    {
+      "key": "ep:011:part:02",
+      "episode": 11,
+      "date": "2026/01/09",
+      "title": "ねずみさんとけいトラック②",
       "youtube_id": "BKK9YJ2WjHs",
       "source": "youtube",
-      "last_seen_at": "2026-08-30T20:42:50+09:00"
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
     },
     {
       "key": "ep:012",
@@ -315,6 +333,16 @@
       "youtube_id": "o9aeLwIMhv4",
       "source": "youtube",
       "last_seen_at": "2026-12-18T16:58:13+09:00"
+    },
+    {
+      "key": "ep:034",
+      "episode": 34,
+      "date": "2026/02/15",
+      "title": "ねずみさんとヒーローダンス",
+      "twitch_id": "2698391535",
+      "youtube_id": "-E1visJGpQw",
+      "source": "youtube",
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
     },
     {
       "key": "ep:036",
@@ -1626,12 +1654,22 @@
     {
       "key": "ep:171",
       "episode": 171,
-      "date": "2026/10/31",
-      "title": "ねずみさんととりっくおあとりーと #171.5",
+      "date": "2026/10/30",
+      "title": "ねずみさんとロスハロ",
       "twitch_id": "2914728598",
       "youtube_id": "wP-qzPUeYGI",
       "source": "youtube",
-      "last_seen_at": "2026-12-18T16:58:13+09:00"
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
+    },
+    {
+      "key": "ep:171.5",
+      "episode": 171.5,
+      "date": "2026/10/31",
+      "title": "ねずみさんととりっくおあとりーと",
+      "twitch_id": "2915713286",
+      "youtube_id": "POtwso9XqpM",
+      "source": "youtube",
+      "last_seen_at": "2026-12-18T22:20:40+09:00"
     },
     {
       "key": "ep:172",
