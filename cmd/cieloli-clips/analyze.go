@@ -53,7 +53,7 @@ func transcribe(ctx context.Context, runtimeDir, modelFile, tmp string, samples 
 
 // origin is for diagnostics only. Returned word times are relative to samples.
 func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int, origin int64) ([]word, error) {
-	words, err := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "verbatim", 0)
+	words, err := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "verbatim")
 	if !errors.Is(err, errWordTiming) {
 		return words, err
 	}
@@ -61,26 +61,35 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 		end := origin + (int64(len(samples))+15)/16
 		interval := clockTime(origin) + "–" + clockTime(end)
 		leaf := len(samples) < 4*sampleRate
+		// VAD padding can join adjacent utterances within this slice. At the
+		// smallest size, try alternate decoders as well: greedy decoding can
+		// repeat a short phrase far more times than there are CTC frames.
+		type retry struct {
+			label, mode string
+			args        []string
+		}
+		padded := retry{"発話の前後を最大500msずつ含めて", "verbatim", []string{"--vad-speech-pad-ms", "500"}}
+		attempts := []retry{padded}
 		if leaf {
-			// Clean mode can break a verbatim loop on a filler.
-			fmt.Fprintf(os.Stderr, "%s: 単語時刻を取得できないため、この区間だけ clean モードで再認識します\n", interval)
-			words, retryErr := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "clean", 0)
-			if retryErr != nil && !errors.Is(retryErr, errWordTiming) {
-				return nil, fmt.Errorf("%s: clean モードでの再認識に失敗: %w", interval, retryErr)
-			}
-			if retryErr == nil && len(words) > 0 {
-				return words, nil
+			attempts = []retry{
+				{"clean モードで", "clean", nil},
+				padded,
+				{"ビームサーチ（幅3）で", "verbatim", []string{"--beam-size", "3"}},
 			}
 		}
-		// Keep adjacent short utterances together before splitting again.
-		// VAD padding stays inside this slice and does not move its origin.
-		fmt.Fprintf(os.Stderr, "%s: 発話の前後を最大500msずつ含めて再認識します\n", interval)
-		words, retryErr := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, "verbatim", 500)
-		if retryErr != nil && (leaf || !errors.Is(retryErr, errWordTiming)) {
-			return nil, fmt.Errorf("%s: 再認識に失敗: %w", interval, retryErr)
-		}
-		if retryErr == nil && len(words) > 0 {
-			return words, nil
+		for _, a := range attempts {
+			fmt.Fprintf(os.Stderr, "%s: %s再認識します\n", interval, a.label)
+			result, retryErr := transcribeOnce(ctx, runtimeDir, modelFile, tmp, samples, lang, threads, a.mode, a.args...)
+			if retryErr != nil {
+				if !errors.Is(retryErr, errWordTiming) {
+					return nil, fmt.Errorf("%s: %s再認識に失敗: %w", interval, a.label, retryErr)
+				}
+				err = retryErr
+				continue
+			}
+			if len(result) > 0 {
+				return result, nil
+			}
 		}
 		if leaf {
 			return nil, fmt.Errorf("%s: 発話を復元できませんでした: %w", interval, err)
@@ -120,7 +129,7 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 
 var errWordTiming = errors.New("CrispASR word alignment failed")
 
-func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int, mode string, padMS int) ([]word, error) {
+func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samples []float32, lang string, threads int, mode string, options ...string) ([]word, error) {
 	wav := filepath.Join(tmp, "input.wav")
 	audio := sherpa.GeneratedAudio{SampleRate: sampleRate, Samples: samples}
 	if !audio.Save(wav) {
@@ -135,19 +144,23 @@ func transcribeOnce(ctx context.Context, runtimeDir, modelFile, tmp string, samp
 		"--backend", "cohere_v2", "-m", filepath.Join(runtimeDir, modelFile), "--transcript-mode", mode,
 		"--vad", "-vm", filepath.Join(runtimeDir, "silero.bin"), "--strict-pipeline",
 		"-l", lang, "-t", strconv.Itoa(threads), "-f", wav, "-ojf", "-of", base, "--require-word-timestamps")
-	if padMS > 0 {
-		cmd.Args = append(cmd.Args, "--vad-speech-pad-ms", strconv.Itoa(padMS))
-	}
+	cmd.Args = append(cmd.Args, options...)
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	if err := cmd.Run(); err != nil {
 		lines := strings.TrimSpace(log.String())
-		if len(lines) > 2000 {
-			lines = lines[len(lines)-2000:]
-		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 31 && strings.Contains(lines, "word timestamps") {
-			return nil, fmt.Errorf("%w: %s", errWordTiming, lines)
+			// The preceding VAD startup messages describe a different backend.
+			// Keep the actual alignment diagnosis, including frame/label counts.
+			if i := strings.LastIndex(lines, "word timestamps: "); i >= 0 {
+				reason, _, _ := strings.Cut(lines[i+len("word timestamps: "):], "\n")
+				return nil, fmt.Errorf("%w: %s", errWordTiming, reason)
+			}
+			return nil, errWordTiming
+		}
+		if len(lines) > 2000 {
+			lines = lines[len(lines)-2000:]
 		}
 		return nil, fmt.Errorf("Cohere Transcribe 2 (%s): %w\n%s", modelFile, err, lines)
 	}

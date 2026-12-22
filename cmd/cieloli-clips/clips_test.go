@@ -224,23 +224,31 @@ echo '{"transcription":[{"text":"声","words":[{"text":"声","offsets":{"from":1
 
 func TestShortAlignmentRetry(t *testing.T) {
 	// Episode 2 needed clean decoding. Episode 1 part 2 had no timed
-	// words in either mode until VAD included more context.
+	// words in either mode until VAD included more context. In episode 27
+	// greedy decoding looped on ごめんなさい even with that extra padding.
 	const fakeASR = `#!/bin/sh
 set -eu
 case " $* " in *" --strict-pipeline "*" --require-word-timestamps "*) ;; *) exit 2 ;; esac
 pad=
+beam=
 while test "$#" -gt 0; do
   case "$1" in
     --transcript-mode) shift; mode="$1" ;;
     --vad-speech-pad-ms) shift; pad="$1" ;;
+    --beam-size) shift; beam="$1" ;;
     -of) shift; base="$1" ;;
   esac
   shift
 done
-echo "$mode$pad" >> "$base.calls"
-if test "$SCENARIO" = other || { test "$SCENARIO" = clean_error && test "$mode" = clean; }; then
-  echo "model load failed" >&2
-  exit 1
+echo "$mode${pad:+ pad=$pad}${beam:+ beam=$beam}" >> "$base.calls"
+case "$SCENARIO:$mode:$beam" in
+  other:*|clean_error:clean:*|beam_error:*:3)
+    echo "model load failed" >&2
+    exit 1 ;;
+esac
+if test "$beam" = 3 && test "$SCENARIO" = beam; then
+  echo '{"transcription":[{"text":"ごめんなさい。","words":[{"text":"ごめん","offsets":{"from":280,"to":470}},{"text":"なさい","offsets":{"from":470,"to":620}}]}]}' > "$base.json"
+  exit 0
 fi
 if test "$pad" = 500 && test "$SCENARIO" = padded; then
   echo '{"transcription":[{"text":"うそうそうそうそ。","words":[{"text":"うそうそうそうそ","offsets":{"from":1710,"to":3150}}]}]}' > "$base.json"
@@ -250,17 +258,20 @@ if test "$pad" = 500 && test "$SCENARIO" = adjacent; then
   echo '{"transcription":[{"text":"前後","words":[{"text":"前","offsets":{"from":1670,"to":3120}},{"text":"後","offsets":{"from":4180,"to":6190}}]}]}' > "$base.json"
   exit 0
 fi
-if { test "$mode" = verbatim && test -z "$pad"; } || test "$SCENARIO" = unaligned || test "$SCENARIO" = padded; then
-  echo "word timestamps required" >&2
-  exit 31
-fi
+case "$SCENARIO:$mode:$pad:$beam" in
+  *:verbatim::|unaligned:*|padded:*|beam:*|beam_error:*)
+    echo "whisper_backend_init_gpu: no GPU found" >&2
+    echo "crispasr[cohere_v2]: word timestamps: CTC alignment failed (35 frames for 156 labels)" >&2
+    echo "word timestamps required" >&2
+    exit 31 ;;
+esac
 if test "$SCENARIO" = empty; then
   echo '{"transcription":[]}' > "$base.json"
 else
   echo '{"transcription":[{"text":"そういうことね。","words":[{"text":"そういうことね","offsets":{"from":2690,"to":3570}}]}]}' > "$base.json"
 fi
 `
-	for _, scenario := range []string{"recovered", "padded", "adjacent", "unaligned", "empty", "other", "clean_error"} {
+	for _, scenario := range []string{"recovered", "padded", "adjacent", "beam", "beam_error", "unaligned", "empty", "other", "clean_error"} {
 		t.Run(scenario, func(t *testing.T) {
 			tmp := t.TempDir()
 			bin := filepath.Join(tmp, "crispasr", "crispasr")
@@ -274,8 +285,11 @@ fi
 			n, origin := 63040, int64(16725800)
 			if scenario == "adjacent" {
 				n, origin = 6980*16, 4160840
+			} else if scenario == "beam" {
+				n, origin = 43840, 511880
 			}
 			got, err := transcribeAt(context.Background(), tmp, "test.gguf", tmp, make([]float32, n), "ja", 1, origin)
+			const lastRetries = "verbatim pad=500\nverbatim beam=3\n"
 			wantCalls := "verbatim\nclean\n"
 			switch scenario {
 			case "recovered":
@@ -283,25 +297,33 @@ fi
 					t.Fatal(got, err)
 				}
 			case "padded":
-				wantCalls += "verbatim500\n"
+				wantCalls += "verbatim pad=500\n"
 				if err != nil || len(got) != 1 || got[0].Start != 1710 || got[0].End != 3150 || got[0].Text != "うそうそうそうそ" {
 					t.Fatal(got, err)
 				}
 			case "adjacent":
-				wantCalls = "verbatim\nverbatim500\n"
+				wantCalls = "verbatim\nverbatim pad=500\n"
 				if err != nil || len(got) != 2 || got[0].Start != 1670 || got[1].End != 6190 {
 					t.Fatal(got, err)
 				}
-			case "other", "clean_error":
+			case "beam":
+				wantCalls += lastRetries
+				if err != nil || len(got) != 2 || got[0].Start != 280 || got[1].End != 620 || got[0].Text+got[1].Text != "ごめんなさい" {
+					t.Fatal(got, err)
+				}
+			case "other", "clean_error", "beam_error":
 				if scenario == "other" {
 					wantCalls = "verbatim\n"
+				} else if scenario == "beam_error" {
+					wantCalls += lastRetries
 				}
 				if err == nil || !strings.Contains(err.Error(), "model load failed") {
 					t.Fatal(err)
 				}
 			default:
-				wantCalls += "verbatim500\n"
-				if !errors.Is(err, errWordTiming) || !strings.Contains(err.Error(), "04:38:45.800–04:38:49.740") {
+				wantCalls += lastRetries
+				if !errors.Is(err, errWordTiming) || !strings.Contains(err.Error(), "04:38:45.800–04:38:49.740") ||
+					!strings.Contains(err.Error(), "35 frames for 156 labels") || strings.Contains(err.Error(), "no GPU found") {
 					t.Fatal(err)
 				}
 			}
