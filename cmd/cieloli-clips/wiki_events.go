@@ -341,15 +341,11 @@ func wikiEventsCommand(ctx context.Context, f *flag.FlagSet, args []string, endp
 	if err != nil {
 		return err
 	}
-	return extractWikiEvents(ctx, e, f.Arg(0), *voices, *out, endpoint, entries, names)
+	return extractWikiEvents(ctx, e, wikiInput{path: f.Arg(0), voices: *voices}, *out, endpoint, entries, names)
 }
 
-func extractWikiEvents(ctx context.Context, e wikiEntry, input, voices, out, endpoint string, entries []wikiEntry, names *wikiNameIndex) error {
-	src, route, lines, err := wikiSource(input, voices)
-	if err != nil {
-		return err
-	}
-	name := filepath.Base(src.Path)
+func (e wikiEntry) checkWikiMedia(path string) error {
+	name := filepath.Base(path)
 	if m := youtubeSuffix.FindStringSubmatch(strings.TrimSuffix(name, filepath.Ext(name))); m != nil && e.YouTube != "" && m[1] != e.YouTube {
 		return fmt.Errorf("source video %s does not match ledger entry %s", name, e.Key)
 	}
@@ -358,6 +354,27 @@ func extractWikiEvents(ctx context.Context, e wikiEntry, input, voices, out, end
 		if err != nil || number != e.Episode {
 			return fmt.Errorf("source video %s does not match ledger entry %s", name, e.Key)
 		}
+	}
+	return nil
+}
+
+type wikiInput struct {
+	path, voices string
+	media        *recording // Pinned by library wiki. Standalone wiki-events accepts excerpts.
+}
+
+func extractWikiEvents(ctx context.Context, e wikiEntry, input wikiInput, out, endpoint string, entries []wikiEntry, names *wikiNameIndex) error {
+	src, route, lines, err := wikiSource(input.path, input.voices)
+	if err != nil {
+		return err
+	}
+	// Check the very same document used to build the API request, even when
+	// the library index was read long before this stage started.
+	if input.media != nil && !input.media.fullSource(src) {
+		return fmt.Errorf("解析結果と取得した配信が一致しません: %s", input.path)
+	}
+	if err := e.checkWikiMedia(src.Path); err != nil {
+		return err
 	}
 	h := sha256.New()
 	if err = json.NewEncoder(h).Encode(lines); err != nil {
@@ -372,7 +389,7 @@ func extractWikiEvents(ctx context.Context, e wikiEntry, input, voices, out, end
 	data, err := os.ReadFile(out)
 	if err == nil {
 		var saved wikiCatalog
-		if json.Unmarshal(data, &saved) != nil || saved.Format != b.Format || saved.Entry.Key != e.Key || saved.Source != src || saved.Hash != b.Hash || saved.Route != route || saved.Model != b.Model || saved.Effort != b.Effort || saved.Next < 0 || saved.Next > len(lines) || saved.Complete && saved.Next != len(lines) {
+		if json.Unmarshal(data, &saved) != nil || saved.Format != b.Format || saved.Entry.Key != e.Key || saved.Entry.YouTube != e.YouTube || saved.Source != src || saved.Hash != b.Hash || saved.Route != route || saved.Model != b.Model || saved.Effort != b.Effort || saved.Next < 0 || saved.Next > len(lines) || saved.Complete && saved.Next != len(lines) {
 			return errors.New("incompatible wiki checkpoint; use another output")
 		}
 		b = saved
@@ -460,7 +477,7 @@ func extractWikiEvents(ctx context.Context, e wikiEntry, input, voices, out, end
 	if err = saveJSON(out, &b); err != nil {
 		return err
 	}
-	printUsage(b.Model, "", b.Usage)
+	fmt.Fprintf(os.Stderr, "%s %s\n", e.Key, usageSummary(b.Model, "", b.Usage))
 	return nil
 }
 

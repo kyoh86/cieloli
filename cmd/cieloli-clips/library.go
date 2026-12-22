@@ -423,7 +423,7 @@ func openLibrary(data, src string) (*recordingLibrary, error) {
 }
 
 func libraryCommand(ctx context.Context, args []string) error {
-	const usage = "usage: cieloli-clips library {init -source DIR|list|download [-audio-only] [-dry-run] EP...|wiki [-dry-run] EP...|run ID...|transcribe ID...|match ID...|topics ID...|chapters ID...|proofread ID [CHAPTER...]|analyze ID...|reanalyze ID...|retopic ID...|export ID [CHAPTER...]} | serve [-port PORT]"
+	const usage = "usage: cieloli-clips library {init -source DIR|list|download [-audio-only] [-dry-run] EP...|wiki [-serial] [-dry-run] EP...|run ID...|transcribe ID...|match ID...|topics ID...|chapters ID...|proofread ID [CHAPTER...]|analyze ID...|reanalyze ID...|retopic ID...|export ID [CHAPTER...]} | serve [-port PORT]"
 	action := args[0]
 	args = args[1:]
 	if action == "library" {

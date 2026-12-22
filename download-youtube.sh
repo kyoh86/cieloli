@@ -71,6 +71,7 @@ download_audio() {
         # Keep progress on stdout (fd 3) and inspect only yt-dlp's stderr.
         rc=0
         message=$(download -f ba -S 'acodec:aac' --remux-video mka \
+            --newline --progress-delta 10 \
             "${check[@]}" "$@" 2>&1 >&3) || rc=$?
         if [[ -n $message ]]; then
             printf '%s\n' "$message" >&2

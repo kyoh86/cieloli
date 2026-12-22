@@ -309,16 +309,19 @@ func usageTotals(model string, usage []apiUsage) (input, cached, written, output
 }
 
 func printUsage(model, provider string, usage []apiUsage) {
+	fmt.Fprintln(os.Stderr, usageSummary(model, provider, usage))
+}
+
+func usageSummary(model, provider string, usage []apiUsage) string {
 	input, cached, written, output, reasoning, usd, priced := usageTotals(model, usage)
 	if provider == "local" {
-		fmt.Fprintf(os.Stderr, "Local usage: input %d, output %d\n", input, output)
-		return
+		return fmt.Sprintf("Local usage: input %d, output %d", input, output)
 	}
-	fmt.Fprintf(os.Stderr, "API usage: input %d (cached %d, writes %d), output %d (reasoning %d)", input, cached, written, output, reasoning)
+	s := fmt.Sprintf("API usage: input %d (cached %d, writes %d), output %d (reasoning %d)", input, cached, written, output, reasoning)
 	if priced {
-		fmt.Fprintf(os.Stderr, ", estimated USD %.4f", usd)
+		s += fmt.Sprintf(", estimated USD %.4f", usd)
 	}
-	fmt.Fprintln(os.Stderr)
+	return s
 }
 
 func printCatalog(c catalog) {

@@ -83,7 +83,7 @@ func TestWikiSelectionAndResume(t *testing.T) {
 	defer server.Close()
 	t.Setenv("OPENAI_API_KEY", "test")
 	run := func() error {
-		return extractWikiEvents(context.Background(), entry, path, "", out, server.URL, []wikiEntry{earlier, {Key: "ep:007", Episode: 7}, entry}, names)
+		return extractWikiEvents(context.Background(), entry, wikiInput{path: path}, out, server.URL, []wikiEntry{earlier, {Key: "ep:007", Episode: 7}, entry}, names)
 	}
 	if err := run(); err == nil {
 		t.Fatal("invalid merge succeeded")

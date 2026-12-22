@@ -326,7 +326,7 @@ func analyze(ctx context.Context, input, out, dir, store, lang, model, diarModel
 			return errors.New("no audio at requested start time")
 		}
 		if len(samples) > 0 {
-			fmt.Fprintf(os.Stderr, "analyzing %s (%0.1f s)\n", clockTime(offset), float64(len(samples))/sampleRate)
+			fmt.Fprintf(os.Stderr, "analyzing %s (%0.1f s)\t%s\n", clockTime(offset), float64(len(samples))/sampleRate, filepath.Base(path))
 			before := time.Now()
 			parts, err := d.segments(ctx, samples)
 			if err != nil {

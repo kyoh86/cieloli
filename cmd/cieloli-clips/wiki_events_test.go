@@ -108,7 +108,7 @@ func TestWikiRejectsAnotherPartBeforeExtraction(t *testing.T) {
 		if err := saveJSON(path, book); err != nil {
 			t.Fatal(err)
 		}
-		err := extractWikiEvents(context.Background(), entry, path, "", filepath.Join(dir, "events.json"), "", nil, nil)
+		err := extractWikiEvents(context.Background(), entry, wikiInput{path: path}, filepath.Join(dir, "events.json"), "", nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "does not match ledger entry") {
 			t.Fatalf("%s: %v", name, err)
 		}

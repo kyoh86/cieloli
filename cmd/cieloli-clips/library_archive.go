@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -25,6 +27,7 @@ type archiveOptions struct {
 	names     *wikiNameIndex
 	audioOnly bool
 	dry       bool
+	serial    bool
 }
 
 func archiveCommand(ctx context.Context, f *flag.FlagSet, args []string, data, src *string) error {
@@ -33,6 +36,7 @@ func archiveCommand(ctx context.Context, f *flag.FlagSet, args []string, data, s
 	state := f.String("state", "cielolivt-streams.json", "stream ledger")
 	f.BoolVar(&opts.dry, "dry-run", false, "show planned downloads and reuse without processing")
 	if f.Name() == "wiki" {
+		f.BoolVar(&opts.serial, "serial", false, "finish each recording before starting the next")
 		f.StringVar(&opts.out, "out", "", "directory for Wiki candidates and reviews (default DATA/wiki)")
 		f.StringVar(&namePath, "names", "", "character dictionary (default DATA/wiki-names.tsv if available)")
 	} else {
@@ -42,7 +46,10 @@ func archiveCommand(ctx context.Context, f *flag.FlagSet, args []string, data, s
 		return err
 	}
 	if f.NArg() == 0 {
-		return fmt.Errorf("usage: library %s [-dry-run] 8 9-12 ep:125:part:02", f.Name())
+		if f.Name() == "wiki" {
+			return errors.New("usage: library wiki [-serial] [-dry-run] 8 9-12 ep:125:part:02")
+		}
+		return errors.New("usage: library download [-audio-only] [-dry-run] 8 9-12 ep:125:part:02")
 	}
 	l, err := openLibrary(*data, *src)
 	if err != nil {
@@ -66,15 +73,7 @@ func archiveCommand(ctx context.Context, f *flag.FlagSet, args []string, data, s
 	if err != nil {
 		return err
 	}
-	for _, e := range selected {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := l.processArchive(ctx, e, opts); err != nil {
-			return fmt.Errorf("%s %s: %w", e.Key, e.Title, err)
-		}
-	}
-	return nil
+	return l.processArchives(ctx, selected, opts)
 }
 
 var archiveKey = regexp.MustCompile(`^ep:[0-9]+(?:\.[0-9]+)?(:part:[0-9]+)?$`)
@@ -223,30 +222,133 @@ func wikiArchiveBase(key string) string {
 	return strings.ReplaceAll(strings.TrimPrefix(key, "ep:"), ":", "-")
 }
 
-func (l *recordingLibrary) processArchive(ctx context.Context, e wikiEntry, opts archiveOptions) error {
-	out, dry := opts.out, opts.dry
-	var events string
-	if out != "" {
-		events = filepath.Join(out, wikiArchiveBase(e.Key)+".json")
-		b, err := readWikiCatalog(events)
-		if err == nil {
-			if b.Format != wikiFormat || b.Entry.Key != e.Key || b.Entry.YouTube != e.YouTube {
-				return fmt.Errorf("台帳と保存済みの動画が一致しません。別の -out を指定してください: %s", events)
+type archiveBatch struct {
+	*recordingLibrary
+	archiveOptions
+}
+
+// Only the current stage owns the task. Hand the recording and its paths to
+// the next stage together, never look them up again by episode number.
+type archiveTask struct {
+	entry  wikiEntry
+	media  recording
+	input  string
+	events string
+	cached *wikiCatalog
+}
+
+type archiveStage func(context.Context, *archiveTask) error
+
+func (a *archiveTask) run(ctx context.Context, stages ...archiveStage) error {
+	for _, stage := range stages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := stage(ctx, a); err != nil {
+			return fmt.Errorf("%s %s: %w", a.entry.Key, a.entry.Title, err)
+		}
+	}
+	return nil
+}
+
+func (l *recordingLibrary) processArchives(ctx context.Context, selected []wikiEntry, opts archiveOptions) error {
+	b := archiveBatch{l, opts}
+	if b.out != "" && len(selected) > 1 && !b.dry && !b.serial {
+		return runArchivePipeline(ctx, selected, b.fetch, b.transcribe, b.publish)
+	}
+	stages := []archiveStage{b.fetch}
+	if b.out != "" {
+		stages = append(stages, b.transcribe, b.publish)
+	}
+	for _, e := range selected {
+		a := archiveTask{entry: e}
+		if err := a.run(ctx, stages...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The downloader can finish the entire selection while ASR is busy. Only
+// task metadata is queued here. The audio stays on disk. On failure cancel
+// only upstream work and finish earlier recordings in request order.
+func runArchivePipeline(ctx context.Context, entries []wikiEntry, fetch, transcribe, publish archiveStage) error {
+	asrCtx, stopASR := context.WithCancel(ctx)
+	fetchCtx, stopFetch := context.WithCancel(asrCtx)
+	downloaded := make(chan *archiveTask, len(entries))
+	ready := make(chan *archiveTask)
+	var workers sync.WaitGroup
+	var fetchErr, asrErr, wikiErr error
+	workers.Go(func() {
+		defer close(downloaded)
+		for _, e := range entries {
+			a := &archiveTask{entry: e}
+			if fetchErr = a.run(fetchCtx, fetch); fetchErr != nil {
+				return
 			}
-			if b.Complete {
-				fmt.Printf("%s\t抽出済み\t%s\n", e.Key, events)
-				return saveWikiReviews(out, b, dry)
+			downloaded <- a
+		}
+	})
+	workers.Go(func() {
+		defer close(ready)
+		defer stopFetch()
+		for a := range downloaded {
+			if asrErr = a.run(asrCtx, transcribe); asrErr != nil {
+				return
+			}
+			select {
+			case ready <- a:
+			case <-asrCtx.Done():
+				return
+			}
+		}
+	})
+	for a := range ready {
+		if wikiErr = a.run(ctx, publish); wikiErr != nil {
+			break
+		}
+	}
+	stopASR()
+	workers.Wait()
+	// A downstream error may have interrupted a later download or ASR job.
+	return cmp.Or(ctx.Err(), wikiErr, asrErr, fetchErr)
+}
+
+func (a *archiveTask) catalog() (wikiCatalog, error) {
+	b, err := readWikiCatalog(a.events)
+	if err != nil {
+		return b, err
+	}
+	if b.Format != wikiFormat || b.Entry.Key != a.entry.Key || b.Entry.YouTube != a.entry.YouTube ||
+		(a.media.ID != "" && !a.media.fullSource(b.Source)) {
+		return b, fmt.Errorf("台帳と保存済みの動画が一致しません。別の -out を指定してください: %s", a.events)
+	}
+	if err := a.entry.checkWikiMedia(b.Source.Path); err != nil {
+		return b, err
+	}
+	return b, nil
+}
+
+func (b archiveBatch) fetch(ctx context.Context, a *archiveTask) error {
+	e := a.entry
+	if b.out != "" {
+		a.events = filepath.Join(b.out, wikiArchiveBase(e.Key)+".json")
+		saved, err := a.catalog()
+		if err == nil {
+			if saved.Complete {
+				a.cached = &saved
+				return nil
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if !dry && strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) == "" {
+		if !b.dry && strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) == "" {
 			return errors.New("Wiki抽出には OPENAI_API_KEY が必要です。音声取得のみなら library download -audio-only を使えます")
 		}
 	}
 
-	audioOnly := out != "" || opts.audioOnly
-	r, err := l.archiveRecording(e, audioOnly)
+	audioOnly := b.out != "" || b.audioOnly
+	r, err := b.archiveRecording(e, audioOnly)
 	if err != nil {
 		return err
 	}
@@ -256,12 +358,12 @@ func (l *recordingLibrary) processArchive(ctx context.Context, e wikiEntry, opts
 			action = "音声のみ取得"
 		}
 		fmt.Printf("%s\t%s\t%s\n", e.Key, action, r.Path)
-		if !dry {
+		if !b.dry {
 			dest := r.Path
 			if err := downloadArchive(ctx, e.YouTube, dest); err != nil {
 				return err
 			}
-			r, err = l.archiveRecording(e, audioOnly)
+			r, err = b.archiveRecording(e, audioOnly)
 			if err != nil {
 				return err
 			}
@@ -270,45 +372,68 @@ func (l *recordingLibrary) processArchive(ctx context.Context, e wikiEntry, opts
 			}
 		}
 	} else {
+		if r.YouTube == "" {
+			for _, other := range b.entries {
+				if other.Episode == e.Episode && other.Title == e.Title && other.YouTube != e.YouTube {
+					return fmt.Errorf("同じ話数・タイトルの配信が複数あり、動画を特定できません。ファイル名末尾に [YouTube ID] を付けてください: %s", r.Path)
+				}
+			}
+		}
 		fmt.Printf("%s\t再利用\t%s\n", e.Key, r.Path)
 	}
-	if out == "" {
+	a.media = r
+	return nil
+}
+
+func (b archiveBatch) transcribe(ctx context.Context, a *archiveTask) error {
+	if a.cached != nil {
 		return nil
+	}
+	e, r := a.entry, a.media
+	if err := e.checkWikiMedia(r.Path); err != nil {
+		return err
 	}
 	if r.Issue != "" {
 		return errors.New(r.Issue)
 	}
-	input := filepath.Join(r.analysisDir(), "transcript.json")
+	a.input = filepath.Join(r.analysisDir(), "transcript.json")
 	switch {
 	case r.Chapters.Complete:
-		input = filepath.Join(r.output(), "chapters.json")
+		a.input = filepath.Join(r.output(), "chapters.json")
 		fmt.Printf("%s\t章を再利用\n", e.Key)
 	case r.Transcript.Complete:
 		fmt.Printf("%s\t文字起こしを再利用\n", e.Key)
 	default:
 		fmt.Printf("%s\t文字起こし・話者分離（ローカル）\n", e.Key)
-		if !dry {
-			do, err := l.prepareJob(ctx, r, "transcribe", nil)
+		if !b.dry {
+			do, err := b.prepareJob(ctx, r, "transcribe", nil)
 			if err != nil {
 				return err
 			}
-			if err := do(); err != nil {
-				return err
-			}
+			return do()
 		}
 	}
-	fmt.Printf("%s\tWiki候補を抽出（OpenAI API）\t%s\n", e.Key, events)
-	if dry {
+	return nil
+}
+
+func (b archiveBatch) publish(ctx context.Context, a *archiveTask) error {
+	if a.cached != nil {
+		fmt.Printf("%s\t抽出済み\t%s\n", a.entry.Key, a.events)
+		return saveWikiReviews(b.out, *a.cached, b.dry)
+	}
+	fmt.Printf("%s\tWiki候補を抽出（OpenAI API）\t%s\n", a.entry.Key, a.events)
+	if b.dry {
 		return nil
 	}
-	if err := extractWikiEvents(ctx, e, input, l.Voices, events, l.endpoint, opts.entries, opts.names); err != nil {
+	input := wikiInput{path: a.input, voices: b.Voices, media: &a.media}
+	if err := extractWikiEvents(ctx, a.entry, input, a.events, b.endpoint, b.entries, b.names); err != nil {
 		return err
 	}
-	b, err := readWikiCatalog(events)
+	saved, err := a.catalog()
 	if err != nil {
 		return err
 	}
-	return saveWikiReviews(out, b, false)
+	return saveWikiReviews(b.out, saved, false)
 }
 
 func saveWikiReviews(out string, b wikiCatalog, dry bool) error {

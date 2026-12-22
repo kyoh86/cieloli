@@ -113,6 +113,7 @@ func TestAudioFormatRetries(t *testing.T) {
 	setupArchiveDownloader(t, `#!/usr/bin/env bash
 set -eu
 [[ " $* " == *" -f ba "* ]]
+[[ " $* " == *" --newline "* && " $* " == *" --progress-delta 10 "* ]]
 echo attempt >> "$FAILURE"
 if [[ $FAILURE == login ]]; then
     echo "Sign in to confirm your age" >&2
@@ -328,7 +329,7 @@ func testWikiTranscript(t *testing.T, audio bool) {
 	defer server.Close()
 	l.endpoint = server.URL
 	t.Setenv("OPENAI_API_KEY", "test")
-	run := func() error { return l.processArchive(context.Background(), e, archiveOptions{out: out}) }
+	run := func() error { return l.processArchives(context.Background(), []wikiEntry{e}, archiveOptions{out: out}) }
 	if err := run(); err != nil {
 		t.Fatal(err)
 	}
