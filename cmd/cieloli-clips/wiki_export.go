@@ -55,7 +55,12 @@ func wikiReviewEvidence(pool []wikiEvent, e wikiEvent) []wikiEvidence {
 func wikiExportCommand(f *flag.FlagSet, args []string, w io.Writer) error {
 	format := f.String("format", "", "review (full evidence), checklist, or atwiki (default for -review.md)")
 	pick := f.String("pick", "", "candidate IDs, comma-separated; selected uses automatic shortlist")
+	state := f.String("state", "", "stream ledger for dates (default cielolivt-streams.json if present)")
 	if err := f.Parse(args); err != nil {
+		return err
+	}
+	ledger, err := loadWikiExportLedger(*state)
+	if err != nil {
 		return err
 	}
 	path := f.Arg(0)
@@ -63,10 +68,10 @@ func wikiExportCommand(f *flag.FlagSet, args []string, w io.Writer) error {
 		if *pick != "" || (*format != "" && *format != "atwiki") {
 			return errors.New("チェックリストからの出力は atwiki 形式のみです。採用する行は Markdown で選んでください")
 		}
-		return exportWikiReviews(w, f.Args())
+		return exportWikiReviews(w, f.Args(), ledger)
 	}
 	if f.NArg() != 1 {
-		return errors.New("usage: wiki-export [-format review|checklist|atwiki] [-pick 1,3] EVENTS.json | wiki-export EP-review.md [EP-review.md ...]")
+		return errors.New("usage: wiki-export [-state FILE] [-format review|checklist|atwiki] [-pick 1,3] EVENTS.json | wiki-export [-state FILE] EP-review.md [EP-review.md ...]")
 	}
 	if *format == "" {
 		*format = "review"
@@ -81,7 +86,48 @@ func wikiExportCommand(f *flag.FlagSet, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return writeWikiExport(w, b, *format, *pick)
+	return writeDatedWikiExport(w, b, *format, *pick, ledger.date(b.Entry))
+}
+
+type wikiExportLedger map[string]wikiEntry
+
+func loadWikiExportLedger(path string) (wikiExportLedger, error) {
+	optional := path == ""
+	if optional {
+		path = "cielolivt-streams.json"
+	}
+	entries, err := wikiEntries(path)
+	if optional && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("配信台帳 %s: %w", path, err)
+	}
+	ledger := make(wikiExportLedger, len(entries))
+	for _, e := range entries {
+		if e.Key == "" {
+			continue
+		}
+		if _, exists := ledger[e.Key]; exists {
+			return nil, fmt.Errorf("配信台帳 %s でキーが重複しています: %s", path, e.Key)
+		}
+		ledger[e.Key] = e
+	}
+	return ledger, nil
+}
+
+// An episode may span several recordings. Use the exact part key and
+// never borrow a date across conflicting video IDs.
+func (l wikiExportLedger) date(saved wikiEntry) string {
+	current, ok := l[saved.Key]
+	if !ok || (saved.YouTube != "" && current.YouTube != "" && saved.YouTube != current.YouTube) ||
+		(saved.Twitch != "" && current.Twitch != "" && saved.Twitch != current.Twitch) {
+		return saved.Date
+	}
+	if _, err := time.Parse("2006/01/02", current.Date); err != nil {
+		return saved.Date
+	}
+	return current.Date
 }
 
 func wikiRegion(title string) string {
@@ -89,7 +135,7 @@ func wikiRegion(title string) string {
 	return fmt.Sprintf("#region(%s)&bold(){%s}\n", heading, heading)
 }
 
-func exportWikiReviews(w io.Writer, paths []string) error {
+func exportWikiReviews(w io.Writer, paths []string, ledger wikiExportLedger) error {
 	// Render every review before writing, so a bad checklist cannot leave a
 	// partially exported month. Keep the input order for same-day streams.
 	type stream struct {
@@ -113,15 +159,16 @@ func exportWikiReviews(w io.Writer, paths []string) error {
 		if err := applyWikiChecklist(&b, string(data)); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
+		date := ledger.date(b.Entry)
 		if len(paths) == 1 {
-			return writeWikiExport(w, b, "atwiki", "selected")
+			return writeDatedWikiExport(w, b, "atwiki", "selected", date)
 		}
 		var body strings.Builder
-		if err := writeWikiExport(&body, b, "atwiki", "selected"); err != nil {
+		if err := writeDatedWikiExport(&body, b, "atwiki", "selected", date); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		date, _ := time.Parse("2006/01/02", b.Entry.Date)
-		streams = append(streams, stream{date, body.String()})
+		day, _ := time.Parse("2006/01/02", date)
+		streams = append(streams, stream{day, body.String()})
 	}
 	sort.SliceStable(streams, func(i, j int) bool {
 		a, b := streams[i].date, streams[j].date
@@ -164,6 +211,12 @@ func readWikiCatalog(path string) (wikiCatalog, error) {
 }
 
 func writeWikiExport(w io.Writer, b wikiCatalog, format, pick string) error {
+	return writeDatedWikiExport(w, b, format, pick, b.Entry.Date)
+}
+
+// A checklist must still match its companion JSON even after a ledger
+// correction. Only the visible heading uses the updated date.
+func writeDatedWikiExport(w io.Writer, b wikiCatalog, format, pick, date string) error {
 	if b.Format != wikiFormat || !b.Complete {
 		return errors.New("requires completed wiki-events output")
 	}
@@ -210,7 +263,6 @@ func writeWikiExport(w io.Writer, b wikiCatalog, format, pick string) error {
 		return e.Evidence[0].Start
 	}
 	sort.SliceStable(ids, func(i, j int) bool { return start(ids[i]) < start(ids[j]) })
-	date := b.Entry.Date
 	if date == "" || date == "yyyy/mm/dd" {
 		date = "配信日要確認"
 	}

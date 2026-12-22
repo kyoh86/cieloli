@@ -175,3 +175,99 @@ func TestWikiMonthlyReviews(t *testing.T) {
 		t.Fatalf("invalid review produced %q, err %v", buf.String(), err)
 	}
 }
+
+func TestWikiExportLedgerDates(t *testing.T) {
+	t.Chdir(t.TempDir())
+	export := func(args ...string) string {
+		t.Helper()
+		var buf strings.Builder
+		if err := wikiExportCommand(flag.NewFlagSet("wiki-export", flag.ContinueOnError), args, &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	first := wikiEntry{Key: "ep:011:part:01", Episode: 11, Date: "yyyy/mm/dd", Title: "前半", YouTube: "video1"}
+	second := wikiEntry{Key: "ep:011:part:02", Episode: 11, Date: "2025/12/30", Title: "後半", YouTube: "video2"}
+	for _, e := range []wikiEntry{first, second} {
+		b := wikiCatalog{
+			Format: wikiFormat, Complete: true, Entry: e,
+			Pool: []wikiEvent{{Text: "原案", Evidence: []wikiEvidence{{ID: 1}}}},
+		}
+		if err := saveJSON(e.Title+".json", b); err != nil {
+			t.Fatal(err)
+		}
+		list := export("-format", "checklist", e.Title+".json")
+		list = strings.Replace(list, "- [ ] [00:00:00][ID01] 原案", "- [x] [00:00:10][ID01] 手直し", 1)
+		if err := os.WriteFile(e.Title+"-review.md", []byte(list), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(path string, entries ...wikiEntry) {
+		t.Helper()
+		if err := saveJSON(path, map[string]any{"entries": entries}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first.Date, second.Date = "2025/12/31", "2026/01/01"
+	save("cielolivt-streams.json", second, first)
+	got := export("後半-review.md", "前半-review.md")
+	want := `**Season2のできごと
+#region(2025年12月)&bold(){2025年12月}
+#region(2025/12/31　#11　前半)&bold(){2025/12/31　#11　前半}
+-手直し（[[00:00:10>>https://www.youtube.com/watch?v=video1&t=10s]]）
+#endregion
+#endregion
+#region(2026年1月)&bold(){2026年1月}
+#region(2026/01/01　#11　後半)&bold(){2026/01/01　#11　後半}
+-手直し（[[00:00:10>>https://www.youtube.com/watch?v=video2&t=10s]]）
+#endregion
+#endregion
+`
+	if got != want {
+		t.Fatal(got)
+	}
+	for _, args := range [][]string{
+		{"前半-review.md"}, {"前半.json"}, {"-format", "atwiki", "-pick", "1", "前半.json"},
+	} {
+		if s := export(args...); !strings.Contains(s, "2025/12/31　#11　前半") {
+			t.Fatal(s)
+		}
+	}
+	// A newly rendered checklist must still validate against the unchanged
+	// catalog, even if the ledger is corrected again before publication.
+	list := export("-format", "checklist", "前半.json")
+	if !strings.HasPrefix(list, "# 2025/12/31") {
+		t.Fatal(list)
+	}
+	if err := os.WriteFile("前半-review.md", []byte(strings.Replace(list, "[ ]", "[x]", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first.Date = "2026/01/02"
+	save("other.json", first)
+	if s := export("-state", "other.json", "前半-review.md"); !strings.Contains(s, "2026/01/02　#11") {
+		t.Fatal(s)
+	}
+	b, err := readWikiCatalog("前半.json")
+	if err != nil || b.Entry.Date != "yyyy/mm/dd" {
+		t.Fatal(b.Entry, err)
+	}
+	for _, e := range []wikiEntry{
+		first,
+		{Key: second.Key, Date: "yyyy/mm/dd"},
+		{Key: second.Key, Date: "2026/02/30"},
+		{Key: second.Key, Date: "2026/02/01", YouTube: "different"},
+	} {
+		save("other.json", e)
+		if s := export("-state", "other.json", "後半-review.md"); !strings.Contains(s, "2025/12/30　#11") {
+			t.Fatal(e, s)
+		}
+	}
+	save("duplicate.json", first, first)
+	for _, path := range []string{"missing.json", "duplicate.json"} {
+		var buf strings.Builder
+		args := []string{"-state", path, "前半-review.md"}
+		if err := wikiExportCommand(flag.NewFlagSet("wiki-export", flag.ContinueOnError), args, &buf); err == nil || buf.Len() != 0 {
+			t.Fatalf("invalid ledger %s: %q, %v", path, buf.String(), err)
+		}
+	}
+}
