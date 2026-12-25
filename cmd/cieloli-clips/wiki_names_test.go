@@ -33,7 +33,7 @@ func TestWikiNamesImportAndSearch(t *testing.T) {
 		}
 		return out.String()
 	}
-	if idx, err := loadWikiNameIndex(dir, ""); err != nil || idx.batchHints(nil) != "" {
+	if idx, err := loadWikiNameIndex(dir, ""); err != nil || idx.hints(nil) != "" {
 		t.Fatal(idx, err)
 	}
 	if _, err := loadWikiNameIndex(dir, path); err == nil {
@@ -104,7 +104,7 @@ func TestWikiNameHints(t *testing.T) {
 		t.Fatal(got)
 	}
 	q := topicQuote{Speaker: "小峰さん", Text: "こんにちは"}
-	if got := idx.batchHints([]wikiLine{{Hint: "ギル君", Quote: q}}); got != "" {
+	if got := idx.hints(wikiUtterances([]wikiLine{{Hint: "ギル君", Quote: q}})); got != "" {
 		t.Fatal(got)
 	}
 	if got := idx.selectionHints([]wikiEvent{{Text: "ギル君", Check: "小峰さん", Evidence: []wikiEvidence{{topicQuote: q}}}}); got != "" {

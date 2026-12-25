@@ -236,15 +236,12 @@ func (idx *wikiNameIndex) addCalls(key string, p *wikiName) {
 
 // Match utterances independently. Speaker labels, summaries, earlier reviews
 // and neighboring episodes must not introduce roster candidates.
-func (idx *wikiNameIndex) batchHints(lines []wikiLine) string {
-	if idx == nil {
-		return ""
-	}
+func wikiUtterances(lines []wikiLine) []string {
 	texts := make([]string, len(lines))
 	for i, l := range lines {
 		texts[i] = l.Quote.Text
 	}
-	return idx.hints(texts)
+	return texts
 }
 
 func (idx *wikiNameIndex) selectionHints(pool []wikiEvent) string {

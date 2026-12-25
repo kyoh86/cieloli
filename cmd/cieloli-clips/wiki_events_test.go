@@ -179,6 +179,50 @@ func TestWikiSpellingHints(t *testing.T) {
 	}
 }
 
+func TestWikiReviewedSpellings(t *testing.T) {
+	for _, tc := range []struct{ clue, want string }{
+		{"枝豆門に車を渡す", "えだまめもん"},
+		{"窓拭きの挨拶をトミーに教える", "トミー ブラウン"},
+		{"ミスターホロンのリハーサル", "高橋滅論"},
+		{"渡り堂リーさんお願いします", "渡戸リー"},
+		{"森るるんちゃんが開店", "森るんるん"},
+		{"センターの桜宮重曹です", "桜宮 十三"},
+		{"ダイオさんに謝る", "堕夜 だよ"},
+		{"陽光炉に集合", "溶鉱炉"},
+		{"トレンディーの話を陳さんから聞く", "Lv.1 チンピラ"},
+	} {
+		got := wikiWithSpellings("", tc.clue+"\n"+tc.clue)
+		if strings.Count(got, tc.want) != 1 {
+			t.Errorf("%q: %q", tc.clue, got)
+		}
+	}
+	// Calls from unrelated scenes, chapter titles and inferred speaker names
+	// must not disambiguate a person in this scene.
+	lines := []wikiLine{
+		{Hint: "トレンディ", Quote: topicQuote{Speaker: "枝豆門", Text: "チンさんとたけし"}},
+		{Quote: topicQuote{Text: "トレンディの報酬を受け取る"}},
+	}
+	if got := wikiWithSpellings("", strings.Join(wikiUtterances(lines), "\n")); got != "" {
+		t.Fatal(got)
+	}
+	pool := []wikiEvent{
+		{Text: "チンさんとたけし", Evidence: []wikiEvidence{{topicQuote: topicQuote{Speaker: "トレンディ"}}}},
+		{Text: "トレンディの経理を任される"},
+		{Text: "ヒロシと高橋とトミーに会う"},
+	}
+	if got := wikiSelectionInstructions(pool); got != wikiSelectInstructions {
+		t.Fatal("used a name from an unrelated scene")
+	}
+	pool = append(pool, wikiEvent{Text: "トレンディの報酬を立て替える", Evidence: []wikiEvidence{{topicQuote: topicQuote{Text: "たけし"}}}},
+		wikiEvent{Text: "謝罪代行の面接", Check: "ヒロシとあげころちゃんの表記を確認"})
+	got := wikiSelectionInstructions(pool)
+	for _, want := range []string{"剛力 たけし", "亀山ヒロ", "揚物 ころも"} {
+		if !strings.Contains(got, want) {
+			t.Error("missing hint", want)
+		}
+	}
+}
+
 func TestWikiMixedBatch(t *testing.T) {
 	lines := make([]wikiLine, 6)
 	for i := range lines {

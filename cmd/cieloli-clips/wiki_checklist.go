@@ -114,6 +114,8 @@ func applyWikiChecklist(b *wikiCatalog, text string) error {
 			return fmt.Errorf("%d行目の ID%s の再生時刻 %q を確認してください。分と秒は00〜59です", i+1, m[3], m[2])
 		}
 		if m[1] != " " {
+			header, _, _ := strings.Cut(line, "][ID")
+			e.reviewStar = strings.Contains(header, "☆")
 			start := (int64(h)*3600 + int64(min)*60 + int64(sec)) * 1000
 			// Preserve sub-second ordering when the displayed time was not edited.
 			if start/1000 != e.Evidence[0].Start/1000 {

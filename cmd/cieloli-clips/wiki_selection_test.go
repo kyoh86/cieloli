@@ -203,6 +203,43 @@ func TestWikiReviewExamples(t *testing.T) {
 	}
 }
 
+func TestWikiReviewExamplesDistinguishMergesAndStars(t *testing.T) {
+	dir := t.TempDir()
+	prev := wikiEntry{Key: "ep:023", Episode: 23}
+	current := wikiEntry{Key: "ep:024", Episode: 24}
+	b := wikiCatalog{Format: wikiFormat, Complete: true, Entry: prev, Selected: []int{1, 4}}
+	for _, text := range []string{
+		"寸劇を撮る。後で「巨大だ」と別録りする", "台詞を別録りする", "後で推薦を追加した行",
+		"以前は推薦されていた行", "誘いに「ぜひ」と答える", "曲をもらい着信音にする",
+	} {
+		b.Pool = append(b.Pool, wikiEvent{Text: text, Evidence: []wikiEvidence{{ID: 1}}})
+	}
+	b.Pool[0].Merged = []int{2}
+	base := filepath.Join(dir, "023")
+	if err := saveJSON(base+".json", b); err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	if err := writeWikiExport(&buf, b, "checklist", ""); err != nil {
+		t.Fatal(err)
+	}
+	md := strings.NewReplacer(
+		"- [ ]", "- [x]",
+		"寸劇を撮る。後で「巨大だ」と別録りする", "寸劇を撮る",
+		"00:00:00][ID03]", "00:00:00 ☆][ID03]",
+		"00:00:00 ☆][ID04]", "00:00:00][ID04]",
+		"誘いに「ぜひ」と答える", "誘いを快諾する",
+	).Replace(buf.String())
+	if err := os.WriteFile(base+"-review.md", []byte(md), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := wikiReviewExamples(dir, current, []wikiEntry{prev})
+	if !strings.Contains(got, "採用文 \"誘いを快諾する\"") ||
+		!strings.Contains(got, "自動推薦外から採用した出来事 \"曲をもらい着信音にする\"") {
+		t.Fatal(got)
+	}
+}
+
 func TestWikiSelectionTimeOrderPreservesIDs(t *testing.T) {
 	event := func(ms int64, text string) wikiEvent {
 		return wikiEvent{Text: text, Evidence: []wikiEvidence{{ID: 1, topicQuote: topicQuote{timeRange: timeRange{ms, ms + 100}}}}}
@@ -254,20 +291,68 @@ func TestWikiMergedRetellingKeepsItsOwnScene(t *testing.T) {
 	}
 }
 
+func TestWikiMergeOutsideRecommendations(t *testing.T) {
+	// Episode 76 included a merge into ID11 without recommending ID11.
+	// Reviewers can still choose the combined row or the original scene.
+	for _, ids := range [][]int{{1}, {1, 3}, {}} {
+		b := wikiCatalog{Format: wikiFormat, Complete: true}
+		for i, row := range []struct{ text, quote string }{
+			{"ライブを見る", "ライブ"}, {"ドライブに誘われる", "行こう"}, {"車から降りる", "降りて"},
+		} {
+			start := int64(i+1) * 1000
+			q := topicQuote{timeRange{start, start + 500}, "話者", row.quote}
+			b.Pool = append(b.Pool, wikiEvent{Text: row.text, Evidence: []wikiEvidence{{ID: i + 1, topicQuote: q}}})
+		}
+		plan := wikiSelection{IDs: ids, Edits: []wikiEdit{
+			{ID: 2, Merge: []int{3}, Text: "ドライブに誘われ、途中で車を降りる"},
+			{ID: 3, Merge: []int{}, Text: "促されて車を降りる", Check: "場所を確認"},
+		}}
+		if err := plan.apply(&b); err != nil {
+			t.Fatal(ids, err)
+		}
+		if !slices.Equal(b.Selected, ids) || !slices.Equal(b.Pool[1].Merged, []int{3}) ||
+			b.Pool[1].Check != "ID03の確認事項　場所を確認" || b.Pool[2].Text != "促されて車を降りる" {
+			t.Fatal(ids, b)
+		}
+		var list, all, selected strings.Builder
+		if err := writeWikiExport(&list, b, "checklist", ""); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(list.String(), "[00:00:02 ※][ID02] "+plan.Edits[0].Text) ||
+			!strings.Contains(list.String(), "ID02 に ID03 を統合") ||
+			strings.Contains(list.String(), "[00:00:03 ☆ ※][ID03]") != slices.Contains(ids, 3) {
+			t.Fatal(list.String())
+		}
+		if err := writeWikiExport(&all, b, "review", "2"); err != nil ||
+			!strings.Contains(all.String(), "編集前　ドライブに誘われる") ||
+			!strings.Contains(all.String(), "「行こう」") || !strings.Contains(all.String(), "「降りて」") {
+			t.Fatal(all.String(), err)
+		}
+		if err := writeWikiExport(&selected, b, "atwiki", "selected"); err != nil ||
+			strings.Contains(selected.String(), plan.Edits[0].Text) {
+			t.Fatal(selected.String(), err)
+		}
+	}
+}
+
 func TestWikiInvalidEditsAreAtomic(t *testing.T) {
 	edit := func(id int, merged ...int) wikiEdit {
 		return wikiEdit{ID: id, Text: "編集済み", Merge: append([]int{}, merged...)}
 	}
 	for name, s := range map[string]wikiSelection{
-		"empty text":    {[]int{1}, []wikiEdit{{ID: 1, Text: " 。 ", Merge: []int{}}}},
-		"unknown":       {[]int{1}, []wikiEdit{edit(1), edit(4)}},
-		"repeated":      {[]int{1}, []wikiEdit{edit(1), edit(1)}},
-		"self":          {[]int{1}, []wikiEdit{edit(1, 1)}},
-		"twice":         {[]int{1}, []wikiEdit{edit(1, 2, 2)}},
-		"two groups":    {[]int{1, 2}, []wikiEdit{edit(1, 3), edit(2, 3)}},
-		"both selected": {[]int{1, 2}, []wikiEdit{edit(1, 2)}},
-		"not selected":  {[]int{1}, []wikiEdit{edit(2, 3)}},
-		"partial":       {IDs: []int{1}},
+		"empty text":          {[]int{1}, []wikiEdit{{ID: 1, Text: " 。 ", Merge: []int{}}}},
+		"unknown":             {[]int{1}, []wikiEdit{edit(1), edit(4)}},
+		"repeated":            {[]int{1}, []wikiEdit{edit(1), edit(1)}},
+		"self":                {[]int{1}, []wikiEdit{edit(1, 1)}},
+		"twice":               {[]int{1}, []wikiEdit{edit(1, 2, 2)}},
+		"two groups":          {[]int{1, 2}, []wikiEdit{edit(1, 3), edit(2, 3)}},
+		"both selected":       {[]int{1, 2}, []wikiEdit{edit(1, 2)}},
+		"unselected self":     {[]int{1}, []wikiEdit{edit(2, 2)}},
+		"unselected unknown":  {[]int{1}, []wikiEdit{edit(2, 4)}},
+		"unselected conflict": {[]int{1}, []wikiEdit{edit(1, 3), edit(2, 3)}},
+		"chain":               {[]int{1}, []wikiEdit{edit(1, 2), edit(2, 3)}},
+		"cycle":               {[]int{1}, []wikiEdit{edit(2, 3), edit(3, 2)}},
+		"partial":             {IDs: []int{1}},
 	} {
 		b := wikiCatalog{Pool: []wikiEvent{{Text: "元1"}, {Text: "元2"}, {Text: "元3"}}}
 		before, _ := json.Marshal(b)

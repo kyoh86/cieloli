@@ -60,7 +60,7 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 	if len(samples) < 10*sampleRate {
 		end := origin + (int64(len(samples))+15)/16
 		interval := clockTime(origin) + "–" + clockTime(end)
-		leaf := len(samples) < 4*sampleRate
+		short := len(samples) < 4*sampleRate
 		// VAD padding can join adjacent utterances within this slice. At the
 		// smallest size, try alternate decoders as well: greedy decoding can
 		// repeat a short phrase far more times than there are CTC frames.
@@ -70,7 +70,7 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 		}
 		padded := retry{"発話の前後を最大500msずつ含めて", "verbatim", []string{"--vad-speech-pad-ms", "500"}}
 		attempts := []retry{padded}
-		if leaf {
+		if short {
 			attempts = []retry{
 				{"clean モードで", "clean", nil},
 				padded,
@@ -91,17 +91,38 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 				return result, nil
 			}
 		}
-		if leaf {
+		if short {
+			// Even beam search can loop on rhythmic sounds. Make one last
+			// cut, with at least a second of audio on each side. Neither
+			// half restarts the retry chain.
+			if len(samples) >= 2*sampleRate {
+				result, splitErr := transcribeSplit(samples, func(part []float32, _ int64) ([]word, error) {
+					return transcribeOnce(ctx, runtimeDir, modelFile, tmp, part, lang, threads, "verbatim")
+				})
+				if splitErr != nil {
+					return nil, fmt.Errorf("%s: 最終分割での再認識に失敗: %w", interval, splitErr)
+				}
+				if len(result) > 0 {
+					return result, nil
+				}
+			}
 			return nil, fmt.Errorf("%s: 発話を復元できませんでした: %w", interval, err)
 		}
 	}
-	// Re-decode smaller stretches if the decoder couldn't align its output. Cut
-	// on a quiet 20 ms frame near the middle; all source samples are retained.
+	return transcribeSplit(samples, func(part []float32, offset int64) ([]word, error) {
+		return transcribeAt(ctx, runtimeDir, modelFile, tmp, part, lang, threads, origin+offset)
+	})
+}
+
+// Cut on a quiet 20 ms frame near the middle. Keep all source samples and
+// at least one second per side. The callback receives a relative offset in ms.
+func transcribeSplit(samples []float32, decode func([]float32, int64) ([]word, error)) ([]word, error) {
 	mid := len(samples) / 2
 	frame := sampleRate / 50
-	split := mid / frame * frame
+	split := max(sampleRate, mid/frame*frame-sampleRate)
+	last := min(len(samples)-sampleRate, mid+sampleRate)
 	var lowest float64 = -1
-	for i := split - sampleRate; i <= mid+sampleRate; i += frame {
+	for i := split; i <= last; i += frame {
 		var energy float64
 		for _, s := range samples[i : i+frame] {
 			energy += float64(s) * float64(s)
@@ -111,14 +132,19 @@ func transcribeAt(ctx context.Context, runtimeDir, modelFile, tmp string, sample
 		}
 	}
 	fmt.Fprintf(os.Stderr, "retrying word alignment in shorter audio spans (%.1fs + %.1fs)\n", float64(split)/sampleRate, float64(len(samples)-split)/sampleRate)
-	left, err := transcribeAt(ctx, runtimeDir, modelFile, tmp, samples[:split], lang, threads, origin)
+	left, err := decode(samples[:split], 0)
 	if err != nil {
 		return nil, err
 	}
 	offset := int64(split) * 1000 / sampleRate
-	right, err := transcribeAt(ctx, runtimeDir, modelFile, tmp, samples[split:], lang, threads, origin+offset)
+	right, err := decode(samples[split:], offset)
 	if err != nil {
 		return nil, err
+	}
+	// VAD can round the last frame past the end of the left slice.
+	for i := range left {
+		left[i].Start = min(left[i].Start, offset)
+		left[i].End = min(left[i].End, offset)
 	}
 	for i := range right {
 		right[i].Start += offset
